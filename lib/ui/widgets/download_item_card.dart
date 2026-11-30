@@ -14,6 +14,7 @@ import '../../services/core/logging_service.dart';
 import '../components/aero_button.dart';
 import '../components/aero_card.dart';
 import '../components/aero_progress.dart';
+import '../components/aero_snack.dart';
 import '../components/thumbnail_tile.dart';
 
 /// Redesigned download card for Active and History downloads.
@@ -75,16 +76,17 @@ class _DownloadItemCardState extends State<DownloadItemCard>
       vsync: this,
       duration: AppMotion.medium,
     );
+    // Stay at or below 1. A scale above 1 overlaps the next card and clips.
     _popScale = TweenSequence<double>([
       TweenSequenceItem(
-        tween: Tween<double>(begin: 1.0, end: 1.02)
+        tween: Tween<double>(begin: 1.0, end: 0.985)
             .chain(CurveTween(curve: AppMotion.emphasized)),
-        weight: 45,
+        weight: 40,
       ),
       TweenSequenceItem(
-        tween: Tween<double>(begin: 1.02, end: 1.0)
+        tween: Tween<double>(begin: 0.985, end: 1.0)
             .chain(CurveTween(curve: AppMotion.decelerate)),
-        weight: 55,
+        weight: 60,
       ),
     ]).animate(_popController);
   }
@@ -159,13 +161,7 @@ class _DownloadItemCardState extends State<DownloadItemCard>
 
   void _showOpenFolderError(BuildContext context, String message) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+    AeroSnack.error(context, message: message);
   }
 
   Future<void> _handleOpenFile(
@@ -183,15 +179,7 @@ class _DownloadItemCardState extends State<DownloadItemCard>
 
     if (!success && context.mounted) {
       final msg = service.lastError ?? 'Could not open file.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
+      AeroSnack.error(context, message: msg);
     }
   }
 
@@ -206,15 +194,7 @@ class _DownloadItemCardState extends State<DownloadItemCard>
 
     if (!success && context.mounted) {
       final msg = service.lastError ?? 'Could not share file.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
+      AeroSnack.error(context, message: msg);
     }
   }
 

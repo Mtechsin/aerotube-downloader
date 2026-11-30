@@ -2,6 +2,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
 import '../../core/theme/tokens/radius.dart';
 import '../../core/theme/tokens/spacing.dart';
@@ -68,24 +69,23 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
         settingsProvider.settings.outputPath ??
         await settingsProvider.getDefaultOutputPath();
 
-    await provider.downloadSelected(downloadProvider, outputPath);
+    await provider.downloadSelected(
+      downloadProvider,
+      outputPath,
+      itemQualityOverrides: _itemQualityOverrides,
+    );
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
+    AeroSnack.success(
+      context,
+      message:
           'Queued $selectedCount playlist video${selectedCount == 1 ? '' : 's'}.',
-        ),
-        behavior: SnackBarBehavior.floating,
-        action: SnackBarAction(
-          label: 'View',
-          onPressed: () {
-            final nav = Navigator.of(context, rootNavigator: true);
-            if (nav.canPop()) nav.popUntil((route) => route.isFirst);
-            context.read<NavigationProvider>().switchToLibrary();
-          },
-        ),
-      ),
+      actionLabel: 'View',
+      onAction: () {
+        final nav = Navigator.of(context, rootNavigator: true);
+        if (nav.canPop()) nav.popUntil((route) => route.isFirst);
+        context.read<NavigationProvider>().switchToLibrary();
+      },
     );
   }
 
@@ -180,13 +180,35 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
                 // Main content
                 Expanded(
-                  child: provider.isLoading
-                      ? _buildLoadingState(aero, provider)
-                      : provider.error != null
-                      ? _buildErrorState(aero, provider)
-                      : playlist == null
-                      ? _buildEmptyState(aero)
-                      : _buildPlaylistContent(context, aero, provider),
+                  child: AnimatedSwitcher(
+                    duration: appMotionDuration(context, AppMotion.medium),
+                    switchInCurve: AppMotion.decelerate,
+                    switchOutCurve: AppMotion.accelerate,
+                    layoutBuilder: aeroFillSwitcherLayout,
+                    child: provider.isLoading
+                        ? KeyedSubtree(
+                            key: const ValueKey('pl-loading'),
+                            child: _buildLoadingState(aero, provider),
+                          )
+                        : provider.error != null
+                        ? KeyedSubtree(
+                            key: const ValueKey('pl-error'),
+                            child: _buildErrorState(aero, provider),
+                          )
+                        : playlist == null
+                        ? KeyedSubtree(
+                            key: const ValueKey('pl-empty'),
+                            child: _buildEmptyState(aero),
+                          )
+                        : KeyedSubtree(
+                            key: const ValueKey('pl-content'),
+                            child: _buildPlaylistContent(
+                              context,
+                              aero,
+                              provider,
+                            ),
+                          ),
+                  ),
                 ),
               ],
             ),
@@ -452,11 +474,11 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
     final selectedCount = provider.selectedCount;
 
     return Container(
-      padding: EdgeInsets.fromLTRB(
+      padding: const EdgeInsets.fromLTRB(
         AeroSpace.lg,
         AeroSpace.md,
         AeroSpace.lg,
-        MediaQuery.paddingOf(context).bottom + AeroSpace.md,
+        AeroSpace.md,
       ),
       decoration: BoxDecoration(
         color: aero.surface1,
@@ -618,10 +640,10 @@ class _PlaylistControlsHeaderDelegate extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  double get maxExtent => 104;
+  double get maxExtent => 124;
 
   @override
-  double get minExtent => 104;
+  double get minExtent => 124;
 
   @override
   bool shouldRebuild(covariant _PlaylistControlsHeaderDelegate oldDelegate) {

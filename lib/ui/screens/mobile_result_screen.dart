@@ -26,30 +26,17 @@ class _MobileResultScreenState extends State<MobileResultScreen> {
   /// Leaves the Fetched Info stack and lands on the Downloads tab so the
   /// user immediately sees the item they just started.
   void _goToDownloads({required String message}) {
-    final messenger = ScaffoldMessenger.of(context);
     final nav = context.read<NavigationProvider>();
+    final rootContext = Navigator.of(context, rootNavigator: true).context;
     Navigator.of(context).popUntil((route) => route.isFirst);
     nav.setIndex(2);
-    messenger.showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Symbols.download_rounded, color: Colors.white, size: 18),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    if (rootContext.mounted) {
+      AeroSnack.success(
+        rootContext,
+        message: message,
         duration: const Duration(seconds: 2),
-      ),
-    );
+      );
+    }
   }
 
   Future<void> _startDownload() async {
@@ -86,15 +73,7 @@ class _MobileResultScreenState extends State<MobileResultScreen> {
 
     if (!mounted) return;
     if (!queued) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Already in queue: $title'),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
+      AeroSnack.warning(context, message: 'Already in queue: $title');
       return;
     }
     _goToDownloads(message: 'Download started: $title');
@@ -200,23 +179,29 @@ class _MobileResultScreenState extends State<MobileResultScreen> {
                   children: [
                     AeroButton(
                       variant: AeroButtonVariant.ghost,
-                      text: 'Select All',
-                      icon: const Icon(Symbols.select_all_rounded, size: 16),
-                      onPressed: () => videoProvider.selectAllVideos(true),
-                    ),
-                    const SizedBox(width: AeroSpace.xs),
-                    AeroButton(
-                      variant: AeroButtonVariant.ghost,
-                      text: 'Deselect All',
-                      icon: const Icon(Symbols.deselect_rounded, size: 16),
-                      onPressed: () => videoProvider.selectAllVideos(false),
+                      text: selectedCount == playlist.videoCount
+                          ? 'Deselect All'
+                          : 'Select All',
+                      icon: Icon(
+                        selectedCount == playlist.videoCount
+                            ? Symbols.deselect_rounded
+                            : Symbols.select_all_rounded,
+                        size: 16,
+                      ),
+                      onPressed: () => videoProvider.selectAllVideos(
+                        selectedCount != playlist.videoCount,
+                      ),
                     ),
                     const Spacer(),
-                    Text(
-                      '$selectedCount / ${playlist.videoCount} selected',
-                      style: AeroText.caption.copyWith(
-                        color: aero.onSurfaceMuted,
-                        fontWeight: FontWeight.w600,
+                    Flexible(
+                      child: Text(
+                        '$selectedCount / ${playlist.videoCount} selected',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AeroText.caption.copyWith(
+                          color: aero.onSurfaceMuted,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -253,11 +238,11 @@ class _MobileResultScreenState extends State<MobileResultScreen> {
             right: 0,
             bottom: 0,
             child: Container(
-              padding: EdgeInsets.fromLTRB(
+              padding: const EdgeInsets.fromLTRB(
                 AeroSpace.lg,
                 AeroSpace.md,
                 AeroSpace.lg,
-                MediaQuery.paddingOf(context).bottom + AeroSpace.md,
+                AeroSpace.md,
               ),
               decoration: BoxDecoration(
                 color: aero.surface1,

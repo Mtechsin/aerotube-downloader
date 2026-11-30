@@ -58,8 +58,8 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   // cancel-during-pre-flight from spawning an orphan process.
   final Set<String> _currentlyProcessingIds = {};
 
-  late Box<DownloadItem> _downloadsBox;
-  late Box<DownloadItem> _activeDownloadsBox;
+  Box<DownloadItem>? _downloadsBox;
+  Box<DownloadItem>? _activeDownloadsBox;
   bool _isInit = false;
 
   // B21/B27 fix: collision-free ID counter for unique history keys
@@ -197,22 +197,28 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
       );
       // Ensure boxes are at least openable as empty fallback
       try {
-        if (!Hive.isBoxOpen(AppConstants.downloadsHistoryBox)) {
-          _downloadsBox =
-              await Hive.openBox<DownloadItem>('${AppConstants.downloadsHistoryBox}_fallback');
+        if (Hive.isBoxOpen(AppConstants.downloadsHistoryBox)) {
+          _downloadsBox = Hive.box<DownloadItem>(AppConstants.downloadsHistoryBox);
+        } else {
+          _downloadsBox = await Hive.openBox<DownloadItem>(
+            '${AppConstants.downloadsHistoryBox}_fallback',
+          );
         }
       } catch (_) {}
       try {
-        if (!Hive.isBoxOpen(AppConstants.activeDownloadsBox)) {
-          _activeDownloadsBox =
-              await Hive.openBox<DownloadItem>('${AppConstants.activeDownloadsBox}_fallback');
+        if (Hive.isBoxOpen(AppConstants.activeDownloadsBox)) {
+          _activeDownloadsBox = Hive.box<DownloadItem>(AppConstants.activeDownloadsBox);
+        } else {
+          _activeDownloadsBox = await Hive.openBox<DownloadItem>(
+            '${AppConstants.activeDownloadsBox}_fallback',
+          );
         }
       } catch (_) {}
       if (!_initCompleter!.isCompleted) {
         _initCompleter!.complete();
       }
     } finally {
-      _isInit = true;
+      _isInit = _downloadsBox != null && _activeDownloadsBox != null;
       notifyListeners();
     }
   }
@@ -341,12 +347,14 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _loadHistory() {
+    final box = _downloadsBox;
+    if (box == null) return;
     try {
       final List<DownloadItem> loaded = [];
       // Read per-key to isolate corrupted entries (e.g. unknown typeId 33).
-      for (final key in _downloadsBox.keys.toList()) {
+      for (final key in box.keys.toList()) {
         try {
-          final item = _downloadsBox.get(key);
+          final item = box.get(key);
           if (item != null) loaded.add(item);
         } catch (e, stackTrace) {
           LoggingService().warning(
@@ -357,7 +365,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           );
           // Remove the corrupted entry so next startup succeeds.
           // Fire-and-forget: _loadHistory is sync.
-          unawaited(_downloadsBox.delete(key).catchError((Object _, StackTrace __) {}));
+          unawaited(box.delete(key).catchError((Object _, StackTrace __) {}));
         }
       }
       loaded.sort(compareHistoryNewestFirst);
@@ -375,7 +383,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
         isWarning: true,
       );
       _historyDownloads = [];
-      unawaited(_downloadsBox.clear().catchError((Object _, StackTrace __) => 0));
+      unawaited(box.clear().catchError((Object _, StackTrace __) => 0));
     }
     _markHistoryDirty();
     notifyListeners();
@@ -617,16 +625,17 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Process the download queue, starting as many downloads as allowed by maxConcurrentDownloads
   void _processQueue() {
     final maxConcurrent = _settingsProvider.maxConcurrentDownloads;
-    final currentlyRunning = _activeDownloads
+    final occupiedSlots = _activeDownloads
         .where(
           (item) =>
               item.status == DownloadStatus.downloadingVideo ||
               item.status == DownloadStatus.downloadingAudio ||
-              item.status == DownloadStatus.merging,
+              item.status == DownloadStatus.merging ||
+              _currentlyProcessingIds.contains(item.id),
         )
         .length;
 
-    final availableSlots = maxConcurrent - currentlyRunning;
+    final availableSlots = maxConcurrent - occupiedSlots;
     if (availableSlots <= 0) return;
 
     // C1: skip items already inside _startDownloadInternal (still marked queued
@@ -784,6 +793,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           .transform(const SystemEncoding().decoder)
           .transform(const LineSplitter())
           .listen((line) {
+          if (!_startStillCurrent(item.id, generation)) return;
           if (line.trim().isEmpty) return;
 
           // Check for thumbnail path
@@ -850,7 +860,9 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           throw TimeoutException('yt-dlp download timed out after 6h');
         });
       } on TimeoutException catch (e) {
-        _activeProcesses.remove(item.id);
+        if (identical(_activeProcesses[item.id], process)) {
+          _activeProcesses.remove(item.id);
+        }
         try { await stdoutSub.cancel(); } catch (_) {}
         try { await stderrSub.cancel(); } catch (_) {}
         throw YtdlpException(e.message ?? 'Download timed out');
@@ -865,7 +877,12 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           onTimeout: () => [],
         );
       } catch (_) {}
-      _activeProcesses.remove(item.id);
+      if (identical(_activeProcesses[item.id], process)) {
+        _activeProcesses.remove(item.id);
+      }
+      if (!_startStillCurrent(item.id, generation)) {
+        return;
+      }
 
       // Look up the saved file before touching the queue. Another download
       // can finish during this await and shift list indexes.
@@ -887,6 +904,9 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
+      if (!_startStillCurrent(item.id, generation)) {
+        return;
+      }
       final idx = _activeDownloads.indexWhere((d) => d.id == item.id);
       if (idx != -1) {
         DownloadItem finalItem = _activeDownloads[idx];
@@ -904,7 +924,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             _activeDownloads.removeAt(idx);
             _markActiveDirty();
             _saveActiveDownloads();
-            _addToHistory(finalItem);
+            await _addToHistory(finalItem);
             LoggingService().error(
               'Download produced no verified file: ${finalItem.title}',
               component: 'DownloadProvider',
@@ -927,7 +947,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             _activeDownloads.removeAt(idx);
             _markActiveDirty();
             _saveActiveDownloads();
-            _addToHistory(finalItem);
+            await _addToHistory(finalItem);
 
             LoggingService().info(
               'Download completed: ${finalItem.title}',
@@ -970,7 +990,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             _activeDownloads.removeAt(idx);
             _markActiveDirty();
             _saveActiveDownloads();
-            _addToHistory(finalItem);
+            await _addToHistory(finalItem);
 
             LoggingService().error(
               'Download failed for ${finalItem.title}: $errorMsg',
@@ -991,13 +1011,13 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             _markActiveDirty();
             _saveActiveDownloads();
             finalItem = finalItem.copyWith(completedDate: DateTime.now());
-            _addToHistory(finalItem);
+            await _addToHistory(finalItem);
           }
         } else if (finalItem.status == DownloadStatus.cancelled) {
           _activeDownloads.removeAt(idx);
           _markActiveDirty();
           _saveActiveDownloads();
-          _addToHistory(
+          await _addToHistory(
             finalItem.copyWith(completedDate: DateTime.now()),
           );
         }
@@ -1007,6 +1027,9 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Process queue after completion
       _processQueue();
     } catch (e, stackTrace) {
+      if (!_startStillCurrent(item.id, generation)) {
+        return;
+      }
       final logger = LoggingService();
       logger.error(
         'Download failed for ${item.title}',
@@ -1025,7 +1048,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           _activeDownloads.removeAt(idx);
           _markActiveDirty();
           _saveActiveDownloads();
-          _addToHistory(finalItem);
+          await _addToHistory(finalItem);
         } else {
           final formattedError = ErrorHelper.formatDownloadError(e.toString());
           final finalItem = _activeDownloads[idx].copyWith(
@@ -1036,7 +1059,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           _activeDownloads.removeAt(idx);
           _markActiveDirty();
           _saveActiveDownloads();
-          _addToHistory(finalItem);
+          await _addToHistory(finalItem);
 
           // Single in-app surface: SnackBar only.
           _notificationService?.show(
@@ -1053,7 +1076,9 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
       // Process queue after failure
       _processQueue();
     } finally {
-      _currentlyProcessingIds.remove(item.id);
+      if (_startStillCurrent(item.id, generation)) {
+        _currentlyProcessingIds.remove(item.id);
+      }
     }
   }
 
@@ -1090,7 +1115,12 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
         _activeDownloads.removeAt(index);
         _markActiveDirty();
         _saveActiveDownloads();
-        _addToHistory(cancelledItem);
+        unawaited(_addToHistory(cancelledItem).catchError((Object e, StackTrace st) {
+          LoggingService().warning(
+            'Failed to persist cancelled download to history: $e',
+            component: 'DownloadProvider',
+          );
+        }));
         notifyListeners();
         if (process != null) unawaited(_killProcessTree(process));
         _processQueue();
@@ -1143,25 +1173,27 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _addToHistory(DownloadItem item) async {
     if (!_isInit) await _initHive();
+    final box = _downloadsBox;
+    if (box == null) return;
     // B21/B27 fix: avoid overwriting history on re-download; use unique key if collision
     DownloadItem itemToStore = item;
     String key = item.id;
-    if (_downloadsBox.containsKey(key)) {
+    if (box.containsKey(key)) {
       final newId = '${item.id}_${DateTime.now().microsecondsSinceEpoch}_${_idCounter++}';
       itemToStore = item.copyWith(id: newId);
       key = newId;
     }
-    await _downloadsBox.put(key, itemToStore);
+    await box.put(key, itemToStore);
     // P6 fix: trim history to max 200 entries to prevent unbounded growth.
     // H12: per-key safe read — a corrupted entry must not throw while trimming.
-    if (_downloadsBox.length > 200) {
+    if (box.length > 200) {
       final entries = <MapEntry<dynamic, DownloadItem>>[];
-      for (final k in _downloadsBox.keys.toList()) {
+      for (final k in box.keys.toList()) {
         try {
-          final v = _downloadsBox.get(k);
+          final v = box.get(k);
           if (v != null) entries.add(MapEntry(k, v));
         } catch (_) {
-          unawaited(_downloadsBox.delete(k).catchError((Object _, StackTrace __) {}));
+          unawaited(box.delete(k).catchError((Object _, StackTrace __) {}));
         }
       }
       entries.sort(
@@ -1169,26 +1201,29 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
       );
       final excess = entries.length - 200;
       for (int i = 0; i < excess; i++) {
-        await _downloadsBox.delete(entries[i].key);
+        await box.delete(entries[i].key);
       }
     }
     _loadHistory();
   }
 
   Future<void> deleteFromHistory(String id) async {
-    if (!_isInit) return;
-    await _downloadsBox.delete(id);
+    final box = _downloadsBox;
+    if (!_isInit || box == null) return;
+    await box.delete(id);
     _loadHistory();
   }
 
   Future<void> clearHistory() async {
-    if (!_isInit) return;
-    await _downloadsBox.clear();
+    final box = _downloadsBox;
+    if (!_isInit || box == null) return;
+    await box.clear();
     _loadHistory();
   }
 
   Future<void> clearCompleted() async {
-    if (!_isInit) return;
+    final box = _downloadsBox;
+    if (!_isInit || box == null) return;
 
     // M12: unify with mobile Clear Finished — removes completed, failed,
     // and cancelled history entries.
@@ -1202,7 +1237,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
         .map((item) => item.id)
         .toList();
 
-    await _downloadsBox.deleteAll(keysToDelete);
+    await box.deleteAll(keysToDelete);
     _loadHistory();
   }
 
@@ -1215,7 +1250,10 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
     final item = _historyDownloads[historyIndex];
 
     // Remove from history
-    await _downloadsBox.delete(id);
+    final box = _downloadsBox;
+    if (box != null) {
+      await box.delete(id);
+    }
     _historyDownloads.removeAt(historyIndex);
     _markHistoryDirty();
 
@@ -1264,18 +1302,19 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _saveActiveDownloadsBody() async {
-    if (!_isInit) return;
+    final activeBox = _activeDownloadsBox;
+    if (!_isInit || activeBox == null) return;
     // Snapshot before the awaits. A later mutation of _activeDownloads would
     // otherwise throw ConcurrentModificationError mid-save.
     final snapshot = List<DownloadItem>.of(_activeDownloads);
     final activeIds = snapshot.map((item) => item.id).toSet();
-    final currentKeys = _activeDownloadsBox.keys.toSet();
+    final currentKeys = activeBox.keys.toSet();
     final keysToDelete = currentKeys.difference(activeIds);
     if (keysToDelete.isNotEmpty) {
-      await _activeDownloadsBox.deleteAll(keysToDelete);
+      await activeBox.deleteAll(keysToDelete);
     }
     for (final item in snapshot) {
-      await _activeDownloadsBox.put(item.id, item);
+      await activeBox.put(item.id, item);
     }
   }
 
@@ -1284,13 +1323,16 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// Paused items are preserved as paused so they can be resumed across restarts.
   /// Robust against corrupted entries (unknown typeId 33 etc.) — skips bad entries.
   Future<void> _restoreOrphanedDownloads() async {
+    final activeBox = _activeDownloadsBox;
+    final historyBox = _downloadsBox;
+    if (activeBox == null) return;
     List<DownloadItem> orphans;
     // Read box values per-key to isolate corrupted entries.
     try {
       orphans = [];
-      for (final key in _activeDownloadsBox.keys.toList()) {
+      for (final key in activeBox.keys.toList()) {
         try {
-          final item = _activeDownloadsBox.get(key);
+          final item = activeBox.get(key);
           if (item != null) orphans.add(item);
         } catch (e, stackTrace) {
           LoggingService().warning(
@@ -1300,7 +1342,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             stackTrace: stackTrace,
           );
           try {
-            await _activeDownloadsBox.delete(key);
+            await activeBox.delete(key);
           } catch (_) {}
         }
       }
@@ -1316,7 +1358,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
         isWarning: true,
       );
       try {
-        await _activeDownloadsBox.clear();
+        await activeBox.clear();
       } catch (_) {}
       return;
     }
@@ -1342,15 +1384,17 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
             error: 'App was restarted, download interrupted',
             completedDate: DateTime.now(),
           );
-          try {
-            await _downloadsBox.put(failedItem.id, failedItem);
-          } catch (e, stackTrace) {
-            LoggingService().warning(
-              'Failed to persist orphaned download ${item.id}: $e',
-              component: 'DownloadProvider',
-              error: e,
-              stackTrace: stackTrace,
-            );
+          if (historyBox != null) {
+            try {
+              await historyBox.put(failedItem.id, failedItem);
+            } catch (e, stackTrace) {
+              LoggingService().warning(
+                'Failed to persist orphaned download ${item.id}: $e',
+                component: 'DownloadProvider',
+                error: e,
+                stackTrace: stackTrace,
+              );
+            }
           }
         }
       } catch (e, stackTrace) {
@@ -1367,7 +1411,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Rebuild active box with only paused items (_saveActiveDownloads is
     // guarded by _isInit which is still false during _initHive, so manage box directly).
     try {
-      await _activeDownloadsBox.clear();
+      await activeBox.clear();
     } catch (e, stackTrace) {
       LoggingService().warning(
         'Failed to clear active downloads box: $e',
@@ -1378,7 +1422,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     for (final item in pausedOrphans) {
       try {
-        await _activeDownloadsBox.put(item.id, item);
+        await activeBox.put(item.id, item);
       } catch (e, stackTrace) {
         LoggingService().warning(
           'Failed to restore paused orphan ${item.id}: $e',
@@ -1503,7 +1547,6 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
           throw TimeoutException('Process $exe timed out after ${timeout.inSeconds}s');
         });
       } on TimeoutException {
-        try { await _killProcessTree(proc); } catch (_) {}
         try { await outSub.cancel(); } catch (_) {}
         try { await errSub.cancel(); } catch (_) {}
         return null;
@@ -1519,7 +1562,7 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
       return ProcessResult(proc.pid, exitCode, stdoutBuf.toString(), stderrBuf.toString());
     } catch (_) {
-      try { proc?.kill(ProcessSignal.sigkill); } catch (_) {}
+      if (proc != null) unawaited(_killProcessTree(proc));
       return null;
     }
   }
@@ -1538,11 +1581,6 @@ class DownloadProvider extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void notifyListeners() {
     if (_isDisposed) return;
-    // PF11/PF2: ensure cached views are invalidated before notifying
-    // (covers any mutation site that forgot explicit _markDirty)
-    _activeDirty = true;
-    _historyDirty = true;
-    _downloadsDirty = true;
     super.notifyListeners();
   }
 

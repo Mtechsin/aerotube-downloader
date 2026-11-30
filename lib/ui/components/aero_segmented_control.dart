@@ -31,6 +31,7 @@ class AeroSegmentedControl extends StatelessWidget {
 
     return Container(
       height: height,
+      clipBehavior: Clip.hardEdge,
       padding: const EdgeInsets.all(3.0),
       decoration: BoxDecoration(
         color: aero.surface2,

@@ -424,7 +424,8 @@ object YtDlpEngine {
             }
         }
 
-        val pathFile = File(context.cacheDir, "ytdlp_path_${processId}_$token.txt")
+        val safeProcessId = processId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val pathFile = File(context.cacheDir, "ytdlp_path_${safeProcessId}_$token.txt")
         val effectiveJob = (if (ffmpegOk) job else job.copy(ffmpegAvailable = false))
             .withEngineDefaults(context, pathFile)
 
@@ -1005,11 +1006,15 @@ _prune_challenge_cache()
                     Log.d(TAG, "Attempting yt-dlp download from: $urlString")
                     var currentUrl = urlString
                     var conn: HttpURLConnection? = null
+                    var responseCode = -1
                     var redirects = 0
                     val maxRedirects = 6
 
                     while (redirects < maxRedirects) {
                         val url = URL(currentUrl)
+                        if (!url.protocol.equals("https", ignoreCase = true)) {
+                            throw IllegalStateException("Refusing non-HTTPS redirect: ${url.protocol}")
+                        }
                         conn = (url.openConnection() as HttpURLConnection).apply {
                             instanceFollowRedirects = false
                             connectTimeout = 15000
@@ -1017,12 +1022,16 @@ _prune_challenge_cache()
                             setRequestProperty("User-Agent", "Mozilla/5.0 (Android; AeroTube-Downloader/1.0)")
                             setRequestProperty("Accept", "*/*")
                         }
-                        val code = conn.responseCode
-                        if (code in 301..308) {
+                        responseCode = conn.responseCode
+                        if (responseCode in 301..308) {
                             val newLoc = conn.getHeaderField("Location")
                             conn.disconnect()
                             if (newLoc != null) {
-                                currentUrl = newLoc
+                                val resolved = URL(url, newLoc)
+                                if (!resolved.protocol.equals("https", ignoreCase = true)) {
+                                    throw IllegalStateException("Refusing non-HTTPS redirect target")
+                                }
+                                currentUrl = resolved.toString()
                                 redirects++
                                 continue
                             }
@@ -1030,7 +1039,7 @@ _prune_challenge_cache()
                         break
                     }
 
-                    if (conn != null && conn.responseCode == HttpURLConnection.HTTP_OK) {
+                    if (conn != null && redirects < maxRedirects && responseCode == HttpURLConnection.HTTP_OK) {
                         conn.inputStream.use { input ->
                             tempFile.outputStream().use { output ->
                                 input.copyTo(output)
@@ -1047,7 +1056,7 @@ _prune_challenge_cache()
                             lastErr = "Downloaded file too small (${tempFile.length()} bytes)"
                         }
                     } else {
-                        lastErr = "HTTP ${conn?.responseCode} from $urlString"
+                        lastErr = "HTTP $responseCode from $urlString"
                         conn?.disconnect()
                     }
                 } catch (e: Exception) {
@@ -1096,13 +1105,36 @@ _prune_challenge_cache()
 
             val baseDir = File(context.noBackupFilesDir, "youtubedl-android")
             val ytdlpDir = File(baseDir, "yt-dlp")
-            if (ytdlpDir.exists()) {
-                ytdlpDir.deleteRecursively()
-            }
-            ytdlpDir.mkdirs()
+            val stagingDir = File(baseDir, "yt-dlp.staging.${System.currentTimeMillis()}")
+            stagingDir.mkdirs()
+            val stagedFile = File(stagingDir, "yt-dlp")
+            tempFile.copyTo(stagedFile, overwrite = true)
+            stagedFile.setExecutable(true, true)
 
+            if (ytdlpDir.exists()) {
+                val backupDir = File(baseDir, "yt-dlp.old.${System.currentTimeMillis()}")
+                if (ytdlpDir.renameTo(backupDir)) {
+                    if (!stagingDir.renameTo(ytdlpDir)) {
+                        backupDir.renameTo(ytdlpDir)
+                        stagingDir.deleteRecursively()
+                        throw IllegalStateException("Failed to swap staged yt-dlp directory")
+                    }
+                    backupDir.deleteRecursively()
+                } else {
+                    ytdlpDir.mkdirs()
+                    val targetFile = File(ytdlpDir, "yt-dlp")
+                    stagedFile.copyTo(targetFile, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+            } else {
+                if (!stagingDir.renameTo(ytdlpDir)) {
+                    ytdlpDir.mkdirs()
+                    val targetFile = File(ytdlpDir, "yt-dlp")
+                    stagedFile.copyTo(targetFile, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+            }
             val targetFile = File(ytdlpDir, "yt-dlp")
-            tempFile.copyTo(targetFile, overwrite = true)
             tempFile.delete()
 
             YoutubeDL.getInstance().init_ytdlp(context, ytdlpDir)

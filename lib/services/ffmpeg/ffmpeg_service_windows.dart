@@ -336,9 +336,9 @@ void extractFfmpegBinariesSync(String zipPath, String destDir) {
     final archive = ZipDecoder().decodeStream(inputStream);
     for (final entry in archive) {
       if (!entry.isFile) continue;
-      final filename = entry.name;
-      if (!filename.contains('bin/ffmpeg.exe') &&
-          !filename.contains('bin/ffprobe.exe')) {
+      final filename = entry.name.replaceAll('\\', '/');
+      if (!filename.endsWith('/bin/ffmpeg.exe') &&
+          !filename.endsWith('/bin/ffprobe.exe')) {
         continue;
       }
       final outFile = File(p.join(destDir, p.basename(filename)));

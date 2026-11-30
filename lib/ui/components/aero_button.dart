@@ -360,9 +360,10 @@ class _AeroButtonState extends State<AeroButton> {
       const Duration(milliseconds: 80),
     );
 
+    // Keep a constant 1 px border so focus does not squeeze the label.
     final BoxBorder effectiveBorder = _isFocused
-        ? Border.all(color: aero.primary, width: 2.0)
-        : (border ?? const Border.fromBorderSide(BorderSide.none));
+        ? Border.all(color: aero.primary, width: 1.0)
+        : (border ?? Border.all(color: Colors.transparent, width: 1.0));
 
     final List<BoxShadow>? effectiveShadow = _isFocused
         ? [BoxShadow(color: aero.primaryGlow, blurRadius: 6, spreadRadius: 2)]

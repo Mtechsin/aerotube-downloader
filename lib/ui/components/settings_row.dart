@@ -128,7 +128,12 @@ class SettingsRow extends StatelessWidget {
             SizedBox(
               width: PlatformUtils.isMobile ? AeroSpace.sm : AeroSpace.md,
             ),
-            trailingWidget,
+            Flexible(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: trailingWidget,
+              ),
+            ),
           ],
         ],
       ),

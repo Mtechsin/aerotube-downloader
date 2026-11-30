@@ -321,7 +321,7 @@ class AuthService {
 
       if (response.statusCode != 200) {
         throw http.ClientException(
-          'Token exchange failed: ${response.statusCode} ${response.body}',
+          'Token exchange failed: HTTP ${response.statusCode}',
         );
       }
 
@@ -340,7 +340,7 @@ class AuthService {
 
       if (userResponse.statusCode != 200) {
         throw http.ClientException(
-          'User info fetch failed: ${userResponse.statusCode} ${userResponse.body}',
+          'User info fetch failed: HTTP ${userResponse.statusCode}',
         );
       }
 
@@ -396,7 +396,7 @@ class AuthService {
 
       if (response.statusCode != 200) {
         throw http.ClientException(
-          'Refresh failed: ${response.statusCode} ${response.body}',
+          'Refresh failed: HTTP ${response.statusCode}',
         );
       }
 

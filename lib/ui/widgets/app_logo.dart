@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
+import '../../core/theme/app_motion.dart';
 import '../../providers/platform_settings_provider.dart';
 
 class AppLogo extends StatelessWidget {
@@ -18,9 +19,13 @@ class AppLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final settingsProvider = Provider.of<PlatformSettingsProvider?>(context);
+    final enableAnimations = context.select<PlatformSettingsProvider?, bool>(
+      (p) => p?.enableAnimations ?? true,
+    );
     final animationsActive =
-        useAnimations && (settingsProvider?.enableAnimations ?? true);
+        useAnimations &&
+        enableAnimations &&
+        !MediaQuery.disableAnimationsOf(context);
 
     Widget logoBody = Image.asset(
       'assets/images/logo.png',
@@ -28,18 +33,19 @@ class AppLogo extends StatelessWidget {
       height: size,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.medium,
-      cacheWidth: (size * MediaQuery.of(context).devicePixelRatio).round(),
+      cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
     );
 
     if (animationsActive) {
+      final d = appMotionDuration(context, 260.ms);
       logoBody = logoBody
           .animate()
-          .fadeIn(duration: 260.ms)
+          .fadeIn(duration: d)
           .scale(
             begin: const Offset(0.96, 0.96),
             end: const Offset(1, 1),
-            duration: 260.ms,
-            curve: Curves.linear,
+            duration: d,
+            curve: AppMotion.decelerate,
           );
     }
 

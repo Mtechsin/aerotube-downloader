@@ -87,6 +87,8 @@ class DeepLinkHandler {
     context.read<NotificationService>().show(title: 'Link opened', body: 'Fetching media');
   }
 
+  bool _isResultRouteActive = false;
+
   void _push(Widget page) {
     final navigator = _navigatorKey?.currentState;
     if (navigator == null) {
@@ -96,7 +98,11 @@ class DeepLinkHandler {
       );
       return;
     }
-    navigator.push(MaterialPageRoute(builder: (_) => page));
+    if (_isResultRouteActive) return;
+    _isResultRouteActive = true;
+    navigator.push(MaterialPageRoute(builder: (_) => page)).whenComplete(() {
+      _isResultRouteActive = false;
+    });
   }
 
   void dispose() {

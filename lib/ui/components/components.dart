@@ -8,6 +8,7 @@ export 'aero_scaffold.dart';
 export 'aero_segmented_control.dart';
 export 'aero_skeleton.dart';
 export 'aero_snack.dart';
+export 'aero_tab_stack.dart';
 export 'aero_text_field.dart';
 export 'component_gallery_screen.dart';
 export 'empty_state.dart';

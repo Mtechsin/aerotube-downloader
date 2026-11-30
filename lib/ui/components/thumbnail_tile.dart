@@ -198,22 +198,31 @@ class _ThumbnailShimmer extends StatefulWidget {
 class _ThumbnailShimmerState extends State<_ThumbnailShimmer>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  bool _wantsShimmer = false;
+  bool _shimmerSyncScheduled = false;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final motion = appMotionDuration(
-      context,
-      const Duration(milliseconds: 1200),
-    );
-    if (motion == Duration.zero) {
-      _controller?.stop();
-    } else {
-      _controller ??= AnimationController(vsync: this, duration: motion);
-      if (!_controller!.isAnimating) {
-        _controller!.repeat();
+  void _requestShimmer(Duration motion) {
+    final run = motion > Duration.zero;
+    final running = _controller?.isAnimating ?? false;
+    if (_wantsShimmer == run && running == run) return;
+    _wantsShimmer = run;
+    if (_shimmerSyncScheduled) return;
+    _shimmerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _shimmerSyncScheduled = false;
+      if (!mounted) return;
+      if (!_wantsShimmer) {
+        _controller?.stop();
+        if (mounted) setState(() {});
+        return;
       }
-    }
+      _controller ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1200),
+      );
+      if (!_controller!.isAnimating) _controller!.repeat();
+      setState(() {});
+    });
   }
 
   @override
@@ -224,6 +233,9 @@ class _ThumbnailShimmerState extends State<_ThumbnailShimmer>
 
   @override
   Widget build(BuildContext context) {
+    _requestShimmer(
+      appMotionDuration(context, const Duration(milliseconds: 1200)),
+    );
     final controller = _controller;
     if (controller == null || !controller.isAnimating) {
       return ColoredBox(color: widget.colors.surface2);

@@ -1,6 +1,5 @@
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_motion.dart';
@@ -41,6 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _videoProvider = context.read<VideoProvider>();
       _videoProvider!.addListener(_onVideoProviderChange);
       _onVideoProviderChange();
@@ -160,50 +160,79 @@ class _HomeScreenState extends State<HomeScreen> {
       return const MobileHomeLayout();
     }
 
-    return Stack(
+    final switchDur = appMotionDuration(context, AppMotion.medium);
+    final isConfigActive = vp.hasVideo || vp.isLoading;
+    final Widget activeChild = isConfigActive
+        ? Center(
+            key: const ValueKey('home-config'),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1180),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 24),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 860),
+                      child: _buildCommandCapsule(
+                        context,
+                        context.read<VideoProvider>(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Expanded(
+                    child: VideoConfigurationWidget(
+                      onDownload: _startDownload,
+                      onClear: () {
+                        context.read<VideoProvider>().clear();
+                        _urlController.clear();
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : KeyedSubtree(
+            key: const ValueKey('home-idle'),
+            child: _buildDesktopHomeLayout(
+              context,
+              context.read<VideoProvider>(),
+            ),
+          );
+
+    return ColoredBox(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Stack(
       children: [
         // Content Area
         Positioned.fill(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 28),
-            child: vp.hasVideo || vp.isLoading
-                ? Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1180),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const SizedBox(height: 24),
-                          Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 860),
-                              child: _buildCommandCapsule(
-                                context,
-                                context.read<VideoProvider>(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-                          Expanded(
-                            child: VideoConfigurationWidget(
-                              onDownload: _startDownload,
-                              onClear: () {
-                                context.read<VideoProvider>().clear();
-                                _urlController.clear();
-                              },
-                            ),
-                          ),
-                        ],
+            child: switchDur == Duration.zero
+                ? activeChild
+                : AnimatedSwitcher(
+                    duration: switchDur,
+                    switchInCurve: AppMotion.decelerate,
+                    switchOutCurve: AppMotion.accelerate,
+                    layoutBuilder: aeroFillSwitcherLayout,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, 0.015),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
                       ),
                     ),
-                  )
-                : _buildDesktopHomeLayout(
-                    context,
-                    context.read<VideoProvider>(),
+                    child: activeChild,
                   ),
           ),
         ),
       ],
+      ),
     );
   }
 
@@ -212,24 +241,25 @@ class _HomeScreenState extends State<HomeScreen> {
     BuildContext context,
     VideoProvider videoProvider,
   ) {
-    final capsule = UrlComposer(
+    return UrlComposer(
       controller: _urlController,
       focusNode: _urlFocusNode,
       showPasteButton: true,
       showFetchButton: !videoProvider.isLoading,
       showLoadingProgress: false,
+      onChanged: (_) {
+        if (videoProvider.hasError &&
+            !videoProvider.hasVideo &&
+            !videoProvider.isLoading) {
+          videoProvider.clear();
+        }
+      },
       onFetch: () => _handleFetch(videoProvider),
       onCancel: () => videoProvider.cancelFetch(),
       isLoading: videoProvider.isLoading,
       errorMessage: videoProvider.hasError ? videoProvider.errorMessage : null,
       maxWidth: 860,
     );
-    final dur = appMotionDuration(context, AppMotion.medium);
-    if (dur == Duration.zero) return capsule;
-    return capsule
-        .animate()
-        .slideY(begin: -0.18, curve: AppMotion.decelerate, duration: dur)
-        .fadeIn(duration: appMotionDuration(context, AppMotion.short));
   }
 
   /// One readable workspace keeps the form and activity on the same grid.
@@ -293,6 +323,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 height: 56,
                 showPasteButton: true,
                 showFetchButton: false,
+                onChanged: (_) {
+                  if (videoProvider.hasError &&
+                      !videoProvider.hasVideo &&
+                      !videoProvider.isLoading) {
+                    videoProvider.clear();
+                  }
+                },
                 onFetch: () => _handleFetch(videoProvider),
                 errorMessage: videoProvider.hasError
                     ? videoProvider.errorMessage
@@ -374,6 +411,105 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Activity follows the form at full width; every action has a visible label.
   Widget _buildRightActivityPanel(BuildContext context) {
+    return const _RightActivityPanel();
+  }
+
+  Future<void> _handleFetch(VideoProvider videoProvider) async {
+    // H22: ignore double-taps while a fetch/navigation is already in flight.
+    if (_isFetchNavigating) return;
+    final url = _urlController.text.trim();
+    if (url.isEmpty) return;
+    _isFetchNavigating = true;
+
+    // Apply default quality from settings before fetching formats.
+    final settings = context.read<PlatformSettingsProvider>();
+    videoProvider.setPreferredQuality(settings.defaultQuality);
+
+    if (url.contains('/playlist') ||
+        (url.contains('list=') && !url.contains('v='))) {
+      if (!mounted) {
+        _isFetchNavigating = false;
+        return;
+      }
+      try {
+        context.read<PlaylistProvider>().fetchPlaylist(url);
+
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const PlaylistScreen()),
+        );
+      } finally {
+        _isFetchNavigating = false;
+      }
+    } else {
+      videoProvider.fetchVideoInfo(url);
+      // Release the guard on the next frame so a deliberate retry is possible
+      // if fetch fails immediately without navigating.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _isFetchNavigating = false;
+      });
+    }
+  }
+
+  Future<void> _startDownload() async {
+    final videoProvider = context.read<VideoProvider>();
+    final downloadProvider = context.read<DownloadProvider>();
+    final settingsProvider = context.read<PlatformSettingsProvider>();
+
+    if (videoProvider.videoInfo == null) return;
+
+    final video = videoProvider.videoInfo!;
+    final outputPath =
+        settingsProvider.settings.outputPath ??
+        await settingsProvider.getDefaultOutputPath();
+
+    final estimatedSize = videoProvider.totalEstimatedDownloadSize;
+    // H18: only claim success after the provider actually queues the item.
+    final queued = await downloadProvider.startDownload(
+      video: video,
+      outputPath: outputPath,
+      mode: videoProvider.audioOnly
+          ? DownloadMode.audioOnly
+          : DownloadMode.videoWithAudio,
+      formatId: videoProvider.selectedVideoFormatId,
+      audioFormatId: videoProvider.selectedAudioFormatId,
+      targetHeight: videoProvider.selectedHeight,
+      audioQuality: videoProvider.selectedAudioQuality.ytdlpValue,
+      embedThumbnail: settingsProvider.settings.embedThumbnail,
+      embedMetadata: settingsProvider.settings.embedMetadata,
+      subtitleLanguages: videoProvider.selectedSubtitles
+          .map((s) => s.languageCode)
+          .toList(),
+      embedSubtitles: videoProvider.embedSubtitles,
+      sponsorBlock: settingsProvider.sponsorBlockEnabled,
+      useDownloadArchive: settingsProvider.useDownloadArchive,
+      estimatedFileSize: estimatedSize > 0 ? estimatedSize : null,
+    );
+
+    if (!mounted) return;
+    if (!queued) {
+      // H19: duplicate tap must not look like a silent no-op.
+      AeroSnack.warning(context, message: 'Already in queue: ${video.title}');
+      return;
+    }
+    AeroSnack.success(
+      context,
+      message: 'Download started: ${video.title}',
+      actionLabel: 'View',
+      onAction: () => context.read<NavigationProvider>().setIndex(2),
+    );
+
+    videoProvider.clear();
+    _urlController.clear();
+  }
+}
+
+/// Active download card with live progress bar and pause/cancel controls.
+class _RightActivityPanel extends StatelessWidget {
+  const _RightActivityPanel();
+
+  @override
+  Widget build(BuildContext context) {
     final colors = context.aero;
     final active = context.select<DownloadProvider, List<DownloadItem>>(
       (p) => p.activeDownloads,
@@ -438,122 +574,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
   }
-
-  Future<void> _handleFetch(VideoProvider videoProvider) async {
-    // H22: ignore double-taps while a fetch/navigation is already in flight.
-    if (_isFetchNavigating) return;
-    final url = _urlController.text.trim();
-    if (url.isEmpty) return;
-    _isFetchNavigating = true;
-
-    // Apply default quality from settings before fetching formats.
-    final settings = context.read<PlatformSettingsProvider>();
-    videoProvider.setPreferredQuality(settings.defaultQuality);
-
-    if (url.contains('list=') || url.contains('/playlist')) {
-      if (!mounted) {
-        _isFetchNavigating = false;
-        return;
-      }
-      try {
-        context.read<PlaylistProvider>().fetchPlaylist(url);
-
-        await Navigator.push(
-          context,
-          MaterialPageRoute(builder: (context) => const PlaylistScreen()),
-        );
-      } finally {
-        _isFetchNavigating = false;
-      }
-    } else {
-      videoProvider.fetchVideoInfo(url);
-      // Release the guard on the next frame so a deliberate retry is possible
-      // if fetch fails immediately without navigating.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _isFetchNavigating = false;
-      });
-    }
-  }
-
-  Future<void> _startDownload() async {
-    final videoProvider = context.read<VideoProvider>();
-    final downloadProvider = context.read<DownloadProvider>();
-    final settingsProvider = context.read<PlatformSettingsProvider>();
-
-    if (videoProvider.videoInfo == null) return;
-
-    final video = videoProvider.videoInfo!;
-    final outputPath =
-        settingsProvider.settings.outputPath ??
-        await settingsProvider.getDefaultOutputPath();
-
-    final estimatedSize = videoProvider.totalEstimatedDownloadSize;
-    // H18: only claim success after the provider actually queues the item.
-    final queued = await downloadProvider.startDownload(
-      video: video,
-      outputPath: outputPath,
-      mode: videoProvider.audioOnly
-          ? DownloadMode.audioOnly
-          : DownloadMode.videoWithAudio,
-      formatId: videoProvider.selectedVideoFormatId,
-      audioFormatId: videoProvider.selectedAudioFormatId,
-      targetHeight: videoProvider.selectedHeight,
-      audioQuality: videoProvider.selectedAudioQuality.ytdlpValue,
-      embedThumbnail: settingsProvider.settings.embedThumbnail,
-      embedMetadata: settingsProvider.settings.embedMetadata,
-      subtitleLanguages: videoProvider.selectedSubtitles
-          .map((s) => s.languageCode)
-          .toList(),
-      embedSubtitles: videoProvider.embedSubtitles,
-      sponsorBlock: settingsProvider.sponsorBlockEnabled,
-      useDownloadArchive: settingsProvider.useDownloadArchive,
-      estimatedFileSize: estimatedSize > 0 ? estimatedSize : null,
-    );
-
-    if (!mounted) return;
-    if (!queued) {
-      // H19: duplicate tap must not look like a silent no-op.
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Already in queue: ${video.title}'),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-      );
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Symbols.download_rounded, color: Colors.white),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Download started: ${video.title}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        action: SnackBarAction(
-          label: 'View',
-          onPressed: () => context.read<NavigationProvider>().setIndex(2),
-        ),
-      ),
-    );
-
-    videoProvider.clear();
-    _urlController.clear();
-  }
 }
 
-/// Active download card with live progress bar and pause/cancel controls.
 class _ActiveDownloadCard extends StatelessWidget {
   final DownloadItem item;
 
@@ -586,9 +608,8 @@ class _ActiveDownloadCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.aero;
     final dp = context.read<DownloadProvider>();
-    final progressValue = item.progress > 0
-        ? (item.progress / 100.0).clamp(0.0, 1.0)
-        : null;
+    final clampedProgress = item.progress.clamp(0.0, 1.0);
+    final progressValue = clampedProgress > 0 ? clampedProgress : null;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AeroSpace.sm),
@@ -629,8 +650,8 @@ class _ActiveDownloadCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        '${item.progress.toStringAsFixed(0)}%',
-                        style: AeroText.label.copyWith(
+                        '${(clampedProgress * 100).toInt()}%',
+                        style: AeroText.label.withTabularFigures().copyWith(
                           color: colors.primary,
                           fontWeight: FontWeight.w700,
                         ),
@@ -863,9 +884,12 @@ class _DesktopMiniAction extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(4.0),
-            child: Icon(icon, size: 14, color: colors.onSurfaceMuted),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            child: Padding(
+              padding: const EdgeInsets.all(6.0),
+              child: Icon(icon, size: 16, color: colors.onSurfaceMuted),
+            ),
           ),
         ),
       ),

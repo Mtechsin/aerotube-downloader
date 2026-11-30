@@ -21,7 +21,8 @@ String? videoIdForFileMatch(DownloadItem item) {
   final parsed = Uri.tryParse(item.url);
   final queryId = parsed?.queryParameters['v'];
   if (queryId != null && queryId.isNotEmpty) return queryId;
-  if (parsed != null && parsed.host.contains('youtu.be')) {
+  final host = parsed?.host.toLowerCase();
+  if (parsed != null && (host == 'youtu.be' || host == 'www.youtu.be')) {
     final fromPath = parsed.pathSegments.isNotEmpty ? parsed.pathSegments.first : '';
     if (fromPath.isNotEmpty) return fromPath;
   }

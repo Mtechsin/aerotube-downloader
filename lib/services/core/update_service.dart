@@ -337,7 +337,10 @@ class UpdateService {
         // Propagate with richer context, but keep snippet already included
         throw Exception('Failed to check for updates (rate limited): $e');
       }
-      // Non-rate-limit error -> try plain fallback once
+      if (_certPinningService.hasPinsForHost('api.github.com')) {
+        throw Exception('Failed to check for updates (TLS/pinning check): $e');
+      }
+      // Non-rate-limit error when no pins are configured -> try plain fallback once
       HttpClient? fallback;
       try {
         fallback = HttpClient();
@@ -369,6 +372,14 @@ class UpdateService {
 
 
 
+  static bool _isAllowedGithubDownloadHost(String host) {
+    final normalized = host.toLowerCase();
+    return normalized == 'github.com' ||
+        normalized.endsWith('.github.com') ||
+        normalized == 'githubusercontent.com' ||
+        normalized.endsWith('.githubusercontent.com');
+  }
+
   /// Downloads the update file and reports progress via [onProgress] (0.0–1.0).
   /// Streams to disk (no full-file memory buffer) so large APKs stay safe.
   /// Returns the local file path of the downloaded file.
@@ -378,26 +389,57 @@ class UpdateService {
     String? expectedSha256,
     bool Function()? isCancelled,
   }) async {
-    final uri = Uri.parse(url);
-    if (uri.scheme != 'https' ||
-        (!uri.host.endsWith('github.com') &&
-            !uri.host.endsWith('githubusercontent.com'))) {
-      throw Exception('Untrusted update download host: ${uri.host}');
+    final initialUri = Uri.parse(url);
+    if (initialUri.scheme != 'https' ||
+        !_isAllowedGithubDownloadHost(initialUri.host)) {
+      throw Exception('Untrusted update download host: ${initialUri.host}');
     }
 
     final tempDir = await getTemporaryDirectory();
-    final fileName = path.basename(uri.path);
+    final rawName = path.basename(initialUri.path);
+    final fileName = rawName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
     final filePath = path.join(
       tempDir.path,
       fileName.isEmpty ? 'update.apk' : fileName,
     );
     final file = File(filePath);
     final sink = file.openWrite();
+    final client = _certPinningService.createPinnedHttpClient();
 
     try {
-      final client = _certPinningService.createPinnedHttpClient();
-      final request = await client.getUrl(uri);
-      final response = await request.close();
+      var currentUri = initialUri;
+      late HttpClientResponse response;
+      const maxRedirects = 5;
+      var redirectCount = 0;
+
+      while (true) {
+        final request = await client.getUrl(currentUri);
+        request.followRedirects = false;
+        response = await request.close();
+
+        if (response.isRedirect ||
+            (response.statusCode >= 300 && response.statusCode < 400)) {
+          await response.drain<void>();
+          if (redirectCount >= maxRedirects) {
+            throw Exception('Too many redirects during update download');
+          }
+          final location = response.headers.value(HttpHeaders.locationHeader);
+          if (location == null || location.isEmpty) {
+            throw Exception('Redirect missing Location header');
+          }
+          final nextUri = currentUri.resolve(location);
+          if (nextUri.scheme != 'https' ||
+              !_isAllowedGithubDownloadHost(nextUri.host)) {
+            throw Exception(
+              'Untrusted redirect host during update download: ${nextUri.host}',
+            );
+          }
+          currentUri = nextUri;
+          redirectCount++;
+          continue;
+        }
+        break;
+      }
 
       if (response.statusCode != 200) {
         throw Exception('Download failed: HTTP ${response.statusCode}');
@@ -437,6 +479,10 @@ class UpdateService {
       await sink.close().catchError((_) {});
       await file.delete().catchError((_) => file);
       rethrow;
+    } finally {
+      try {
+        client.close(force: true);
+      } catch (_) {}
     }
   }
 
@@ -459,7 +505,13 @@ class UpdateService {
       } else if (filePath.endsWith('.msix')) {
         await Process.start(
           'powershell.exe',
-          ['-Command', 'Add-AppxPackage', '-Path', filePath],
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'Add-AppxPackage -LiteralPath $env:AEROTUBE_MSIX_PATH',
+          ],
+          environment: {'AEROTUBE_MSIX_PATH': filePath},
           mode: ProcessStartMode.detached,
         );
       }

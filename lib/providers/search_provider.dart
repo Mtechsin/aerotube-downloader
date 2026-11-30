@@ -81,6 +81,8 @@ class SearchProvider extends ChangeNotifier {
   bool get hasMoreResults => _hasMoreResults;
 
   int _searchGen = 0;
+  bool _isLoadingTrending = false;
+  bool get isLoadingTrending => _isLoadingTrending;
 
   bool _isVpnError(String m) => ErrorHelper.isVpnOrNetworkError(m);
 
@@ -89,9 +91,9 @@ class SearchProvider extends ChangeNotifier {
     bool immediate = false,
     Duration overallBudget = SearchService.defaultOverallBudget,
   }) async {
+    _debounceTimer?.cancel();
     if (query.trim().isEmpty) return;
 
-    _debounceTimer?.cancel();
     final trimmed = query.trim();
 
     Future<void> execute() async {
@@ -210,10 +212,9 @@ class SearchProvider extends ChangeNotifier {
   }
 
   Future<void> fetchTrending() async {
-    if (_trendingVideos.isNotEmpty) return;
+    if (_trendingVideos.isNotEmpty || _isLoadingTrending) return;
 
-    _isLoading = true;
-    _error = null;
+    _isLoadingTrending = true;
     notifyListeners();
 
     try {
@@ -228,13 +229,15 @@ class SearchProvider extends ChangeNotifier {
         error: e,
         stackTrace: stackTrace,
       );
-      var cleaned = ErrorHelper.clean(e.toString());
-      if (e is TimeoutException || _isVpnError(cleaned)) {
-        cleaned = 'Trending fetch timed out - VPN may be slowing connection. ($cleaned)';
+      if (_searchResults.isEmpty && _lastQuery.isEmpty) {
+        var cleaned = ErrorHelper.clean(e.toString());
+        if (e is TimeoutException || _isVpnError(cleaned)) {
+          cleaned = 'Trending fetch timed out - VPN may be slowing connection. ($cleaned)';
+        }
+        _error = cleaned;
       }
-      _error = cleaned;
     } finally {
-      _isLoading = false;
+      _isLoadingTrending = false;
       notifyListeners();
     }
   }

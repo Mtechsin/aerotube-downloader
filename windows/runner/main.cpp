@@ -26,6 +26,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
+  // Default size. The OS also enforces a 960x640 minimum in WM_GETMINMAXINFO.
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"AeroTube", origin, size)) {
     return EXIT_FAILURE;

@@ -2,6 +2,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
 import '../../core/theme/tokens/typography.dart';
 import '../../core/utils/platform_utils.dart';
@@ -21,45 +22,96 @@ class MiniDownloadTray extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Widget trayChild;
+    final bool isEmpty;
+
     if (PlatformUtils.isMobile) {
       final activeDownloads = context
           .select<MobileDownloadProvider, List<DownloadItem>>(
             (p) => p.activeDownloads,
           );
-      if (activeDownloads.isEmpty) return const SizedBox.shrink();
-      final topItem = activeDownloads.first;
-      return _TrayContent(
-        item: topItem,
-        onPause: () {
-          context.read<MobileDownloadProvider>().pauseDownload(topItem.id);
-        },
-        onResume: () {
-          context.read<MobileDownloadProvider>().resumeDownload(topItem.id);
-        },
-        onCancel: () {
-          context.read<MobileDownloadProvider>().cancelDownload(topItem.id);
-        },
-      );
+      isEmpty = activeDownloads.isEmpty;
+      if (isEmpty) {
+        trayChild = const SizedBox.shrink(key: ValueKey('tray-empty'));
+      } else {
+        final topItem = activeDownloads.first;
+        trayChild = _TrayContent(
+          key: const ValueKey('tray-active'),
+          item: topItem,
+          onPause: () {
+            context.read<MobileDownloadProvider>().pauseDownload(topItem.id);
+          },
+          onResume: () {
+            context.read<MobileDownloadProvider>().resumeDownload(topItem.id);
+          },
+          onCancel: () {
+            context.read<MobileDownloadProvider>().cancelDownload(topItem.id);
+          },
+        );
+      }
     } else {
       final activeDownloads = context
           .select<DownloadProvider, List<DownloadItem>>(
             (p) => p.activeDownloads,
           );
-      if (activeDownloads.isEmpty) return const SizedBox.shrink();
-      final topItem = activeDownloads.first;
-      return _TrayContent(
-        item: topItem,
-        onPause: () {
-          context.read<DownloadProvider>().pauseDownload(topItem.id);
-        },
-        onResume: () {
-          context.read<DownloadProvider>().resumeDownload(topItem.id);
-        },
-        onCancel: () {
-          context.read<DownloadProvider>().cancelDownload(topItem.id);
-        },
-      );
+      isEmpty = activeDownloads.isEmpty;
+      if (isEmpty) {
+        trayChild = const SizedBox.shrink(key: ValueKey('tray-empty'));
+      } else {
+        final topItem = activeDownloads.first;
+        trayChild = _TrayContent(
+          key: const ValueKey('tray-active'),
+          item: topItem,
+          onPause: () {
+            context.read<DownloadProvider>().pauseDownload(topItem.id);
+          },
+          onResume: () {
+            context.read<DownloadProvider>().resumeDownload(topItem.id);
+          },
+          onCancel: () {
+            context.read<DownloadProvider>().cancelDownload(topItem.id);
+          },
+        );
+      }
     }
+
+    final duration = appMotionDuration(context, AppMotion.medium);
+    if (duration == Duration.zero) {
+      return trayChild;
+    }
+
+    return ClipRect(
+      child: AnimatedSize(
+        duration: duration,
+        curve: AppMotion.emphasized,
+        alignment: Alignment.bottomCenter,
+        clipBehavior: Clip.hardEdge,
+        child: AnimatedSwitcher(
+          duration: duration,
+          switchInCurve: AppMotion.decelerate,
+          switchOutCurve: AppMotion.accelerate,
+          layoutBuilder: (current, previous) => Stack(
+            alignment: Alignment.bottomCenter,
+            clipBehavior: Clip.hardEdge,
+            children: [
+              ...previous,
+              if (current != null) current,
+            ],
+          ),
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.25),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          ),
+          child: trayChild,
+        ),
+      ),
+    );
   }
 }
 
@@ -70,6 +122,7 @@ class _TrayContent extends StatelessWidget {
   final VoidCallback onCancel;
 
   const _TrayContent({
+    super.key,
     required this.item,
     required this.onPause,
     required this.onResume,

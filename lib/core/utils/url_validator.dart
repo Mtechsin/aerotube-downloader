@@ -21,6 +21,9 @@ class UrlValidator {
     if (trimmed.startsWith('-')) {
       throw UrlValidationException('URL must not start with a dash');
     }
+    if (RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+      throw UrlValidationException('URL contains invalid control characters');
+    }
 
     // Allow scheme-less input by prepending https:// so users can paste
     // "vimeo.com/123" or "youtube.com/watch?v=…" without typing the scheme.
@@ -34,13 +37,34 @@ class UrlValidator {
     if (scheme != 'http' && scheme != 'https') {
       throw UrlValidationException('URL must use http or https scheme');
     }
-    // Basic host sanity: at least one dot, no spaces.
+    // Basic host sanity: at least one dot, no spaces, and block loopback/private/link-local IPs.
     final host = uri.host.toLowerCase();
-    if (!host.contains('.') || host.contains(' ')) {
+    if (!host.contains('.') || host.contains(' ') || isDisallowedLocalOrPrivateHost(host)) {
       throw UrlValidationException('Invalid URL host: $host');
     }
     // Return the normalized form (with scheme) so yt-dlp always gets a full URL.
     return candidate;
+  }
+
+  /// Returns true if [host] is localhost, loopback, private RFC1918, or link-local IP.
+  static bool isDisallowedLocalOrPrivateHost(String host) {
+    final h = host.toLowerCase().trim();
+    if (h == 'localhost' || h.endsWith('.localhost') || h == '::1' || h == '[::1]') {
+      return true;
+    }
+    final ipv4Match = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
+    if (ipv4Match != null) {
+      final a = int.tryParse(ipv4Match.group(1)!) ?? -1;
+      final b = int.tryParse(ipv4Match.group(2)!) ?? -1;
+      final c = int.tryParse(ipv4Match.group(3)!) ?? -1;
+      final d = int.tryParse(ipv4Match.group(4)!) ?? -1;
+      if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+      if (a == 0 || a == 10 || a == 127) return true;
+      if (a == 169 && b == 254) return true; // link-local / cloud metadata
+      if (a == 172 && b >= 16 && b <= 31) return true;
+      if (a == 192 && b == 168) return true;
+    }
+    return false;
   }
 
   static bool _looksLikeSchemelessHost(String input) {
@@ -63,10 +87,7 @@ class UrlValidator {
     if (withScheme != null && youtubeHosts.contains(withScheme.host.toLowerCase())) {
       return true;
     }
-    final lower = trimmed.toLowerCase();
-    return lower.contains('youtube.com/') ||
-        lower.contains('youtu.be/') ||
-        lower.contains('music.youtube.com/');
+    return false;
   }
 
   static const Set<String> _trackingQueryParams = {

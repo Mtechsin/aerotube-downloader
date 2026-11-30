@@ -64,13 +64,19 @@ class PlaylistVideoCard extends StatelessWidget {
             ),
             const SizedBox(width: AeroSpace.xs),
 
-            // A larger thumbnail makes this list easier to scan at desktop width.
-            ThumbnailTile(
-              imageUrl: video.thumbnailUrl,
-              duration: video.formattedDuration,
-              width: 112,
-              height: 63,
-              borderRadius: AeroRadius.smBorderRadius,
+            // A larger thumbnail makes this list easier to scan at desktop width,
+            // while scaling down on narrow windows to avoid row overflow.
+            Builder(
+              builder: (context) {
+                final isNarrow = MediaQuery.sizeOf(context).width < 460;
+                return ThumbnailTile(
+                  imageUrl: video.thumbnailUrl,
+                  duration: video.formattedDuration,
+                  width: isNarrow ? 80.0 : 112.0,
+                  height: isNarrow ? 45.0 : 63.0,
+                  borderRadius: AeroRadius.smBorderRadius,
+                );
+              },
             ),
             const SizedBox(width: AeroSpace.md),
 

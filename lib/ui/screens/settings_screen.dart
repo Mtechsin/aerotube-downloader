@@ -174,14 +174,17 @@ class _SettingsScreenState extends State<SettingsScreen>
       );
     }
 
-    return SafeArea(
-      child: Stack(
-        children: [
-          body,
-          const RepaintBoundary(
-            child: FloatingProgressOverlay(showDownloadProgress: false),
-          ),
-        ],
+    return ColoredBox(
+      color: context.aero.bg,
+      child: SafeArea(
+        child: Stack(
+          children: [
+            body,
+            const RepaintBoundary(
+              child: FloatingProgressOverlay(showDownloadProgress: false),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -959,12 +962,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       padding: PlatformUtils.isMobile
           ? const EdgeInsets.symmetric(horizontal: 12, vertical: 12)
           : null,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
+      trailing: Wrap(
+        spacing: AeroSpace.sm,
+        runSpacing: AeroSpace.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.end,
         children: [
           if (!PlatformUtils.isMobile) ...[
             pill,
-            const SizedBox(width: AeroSpace.sm),
             actionButton,
           ] else if (bundled)
             IconButton.filledTonal(

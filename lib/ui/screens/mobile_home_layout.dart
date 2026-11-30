@@ -11,6 +11,7 @@ import '../../core/utils/platform_utils.dart';
 import '../../providers/download_provider.dart';
 import '../../providers/mobile_download_provider.dart';
 import '../../providers/navigation_provider.dart';
+import '../components/aero_tab_stack.dart';
 import '../components/mini_download_tray.dart';
 import 'mobile_home_screen.dart';
 
@@ -100,11 +101,11 @@ class MobileShell extends StatelessWidget {
                     child: Column(
                       children: [
                         Expanded(
-                          child: _MobileSmoothIndexedStack(
+                          child: AeroTabTransitionStack(
                             index: currentIndex,
                             duration: appMotionDuration(
                               context,
-                              AppMotion.short,
+                              AppMotion.medium,
                             ),
                             children: screens,
                           ),
@@ -118,9 +119,9 @@ class MobileShell extends StatelessWidget {
             : Column(
                 children: [
                   Expanded(
-                    child: _MobileSmoothIndexedStack(
+                    child: AeroTabTransitionStack(
                       index: currentIndex,
-                      duration: appMotionDuration(context, AppMotion.short),
+                      duration: appMotionDuration(context, AppMotion.medium),
                       children: screens,
                     ),
                   ),
@@ -196,8 +197,9 @@ class _AeroBottomNavBar extends StatelessWidget {
                       AnimatedContainer(
                         duration: appMotionDuration(context, AppMotion.short),
                         curve: AppMotion.emphasized,
-                        width: isSelected ? 52 : 28,
-                        height: 28,
+                        width: isSelected ? 56 : 40,
+                        height: 32,
+                        alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: isSelected
                               ? colors.primarySoft
@@ -218,8 +220,8 @@ class _AeroBottomNavBar extends StatelessWidget {
                             ),
                             if (badge > 0)
                               Positioned(
-                                top: 2,
-                                right: 10,
+                                top: -6,
+                                right: -8,
                                 child: _ActiveCountBadge(count: badge),
                               ),
                           ],
@@ -273,7 +275,10 @@ class _MobileNavigationRail extends StatelessWidget {
           )
         : context.select<DownloadProvider, int>((p) => p.activeCount);
 
-    return Container(
+    final motion = appMotionDuration(context, AppMotion.medium);
+    return AnimatedContainer(
+      duration: motion,
+      curve: AppMotion.emphasized,
       width: isExpanded ? 200 : 72,
       decoration: BoxDecoration(
         color: colors.surface1,
@@ -333,7 +338,9 @@ class _MobileNavigationRail extends StatelessWidget {
                     child: InkWell(
                       borderRadius: AeroRadius.mdBorderRadius,
                       onTap: () => onDestinationSelected(index),
-                      child: Container(
+                      child: AnimatedContainer(
+                        duration: appMotionDuration(context, AppMotion.short),
+                        curve: AppMotion.emphasized,
                         height: 48,
                         decoration: BoxDecoration(
                           color: isSelected
@@ -420,8 +427,8 @@ class _ActiveCountBadge extends StatelessWidget {
       child: Center(
         child: Text(
           count > 99 ? '99+' : '$count',
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: colors.onPrimary,
             fontSize: 9,
             fontWeight: FontWeight.w700,
             height: 1.1,
@@ -438,79 +445,5 @@ class MobileHomeLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const MobileHomeScreen();
-  }
-}
-
-/// Preserves tab state in an [IndexedStack] while disabling tickers on hidden
-/// tabs via [TickerMode] and running a short, reduced-motion-aware fade.
-class _MobileSmoothIndexedStack extends StatefulWidget {
-  final int index;
-  final Duration duration;
-  final List<Widget> children;
-
-  const _MobileSmoothIndexedStack({
-    required this.index,
-    required this.duration,
-    required this.children,
-  });
-
-  @override
-  State<_MobileSmoothIndexedStack> createState() =>
-      _MobileSmoothIndexedStackState();
-}
-
-class _MobileSmoothIndexedStackState extends State<_MobileSmoothIndexedStack>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: widget.duration,
-      value: 1.0,
-    );
-    _opacity = Tween<double>(begin: 0.94, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: AppMotion.decelerate),
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _MobileSmoothIndexedStack oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_controller.duration != widget.duration) {
-      _controller.duration = widget.duration;
-    }
-    if (oldWidget.index != widget.index) {
-      if (widget.duration == Duration.zero) {
-        _controller.value = 1.0;
-      } else {
-        _controller.forward(from: 0.0);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final stack = IndexedStack(
-      index: widget.index,
-      children: [
-        for (var i = 0; i < widget.children.length; i++)
-          TickerMode(
-            enabled: i == widget.index,
-            child: widget.children[i],
-          ),
-      ],
-    );
-    if (widget.duration == Duration.zero) return stack;
-    return FadeTransition(opacity: _opacity, child: stack);
   }
 }

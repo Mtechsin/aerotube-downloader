@@ -203,6 +203,14 @@ _prune_challenge_cache()
       );
       if (!await pluginDir.exists()) {
         await pluginDir.create(recursive: true);
+      } else {
+        await for (final entity in pluginDir.list()) {
+          if (entity is File && p.basename(entity.path) != 'aerotube_ejs_cache.py') {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
       }
       final pluginFile = File(p.join(pluginDir.path, 'aerotube_ejs_cache.py'));
       if (!await pluginFile.exists() ||
@@ -831,6 +839,7 @@ _prune_challenge_cache()
               '--extractor-args',
               'youtube:player_client=web,mweb,android,ios;player-skip=webpage,configs',
               '--dump-single-json',
+              '--',
               _validateUrl(url),
             ];
             final r2 = await runTracked(
@@ -970,6 +979,7 @@ _prune_challenge_cache()
             _cookiePath!,
           ],
           '--dump-single-json',
+          '--',
           _validateUrl(url),
         ];
         result = await runTracked(
@@ -2074,6 +2084,9 @@ _prune_challenge_cache()
           }
         }
         await tempFile.copy(_ytdlpPath);
+        if (!PlatformUtils.isWindows) {
+          await Process.run('chmod', ['+x', _ytdlpPath]);
+        }
         // Clear version cache so next getVersion reads new binary
         _cachedVersion = null;
         logger.info('Update installed successfully', component: 'YtdlpService');

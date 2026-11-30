@@ -58,11 +58,14 @@ class _AppState extends State<App> with TickerProviderStateMixin {
       _onboardingComplete = true;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       if (!_hasAnimatedIn) {
         _entranceController.forward();
         _hasAnimatedIn = true;
       }
-      _deepLinkHandler.init(context, navigatorKey: _navigatorKey);
+      if (_onboardingComplete) {
+        _deepLinkHandler.init(context, navigatorKey: _navigatorKey);
+      }
     });
   }
 
@@ -127,17 +130,24 @@ class _AppState extends State<App> with TickerProviderStateMixin {
                 await context
                     .read<PlatformSettingsProvider>()
                     .setOnboardingComplete(true);
-                if (mounted) setState(() => _onboardingComplete = true);
+                if (mounted) {
+                  setState(() => _onboardingComplete = true);
+                  _deepLinkHandler.init(
+                    this.context,
+                    navigatorKey: _navigatorKey,
+                  );
+                }
               },
             )
           : Builder(
               builder: (context) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!_hasCheckedUpdates) {
+                if (!_hasCheckedUpdates) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted || _hasCheckedUpdates) return;
                     _hasCheckedUpdates = true;
                     _checkForUpdates();
-                  }
-                });
+                  });
+                }
                 if (PlatformUtils.isMobile) {
                   return Stack(
                     children: [
@@ -248,11 +258,11 @@ class _AppState extends State<App> with TickerProviderStateMixin {
                                                     const BoxConstraints(
                                                       maxWidth: 1100,
                                                     ),
-                                                child: _SmoothIndexedStack(
+                                                child: AeroTabTransitionStack(
                                                   index: currentIndex,
                                                   duration: appMotionDuration(
                                                     context,
-                                                    AppMotion.fast,
+                                                    AppMotion.medium,
                                                   ),
                                                   children: _screens,
                                                 ),
@@ -287,84 +297,6 @@ class _AppState extends State<App> with TickerProviderStateMixin {
                 );
               },
             ),
-    );
-  }
-}
-
-/// Keeps all tab subtrees alive in an [IndexedStack] for instant 0 ms tab
-/// switches while running a lightweight fade on tab changes.
-class _SmoothIndexedStack extends StatefulWidget {
-  final int index;
-  final Duration duration;
-  final List<Widget> children;
-
-  const _SmoothIndexedStack({
-    required this.index,
-    required this.duration,
-    required this.children,
-  });
-
-  @override
-  State<_SmoothIndexedStack> createState() => _SmoothIndexedStackState();
-}
-
-class _SmoothIndexedStackState extends State<_SmoothIndexedStack>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: widget.duration,
-      value: 1.0,
-    );
-    _opacity = Tween<double>(begin: 0.92, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: AppMotion.decelerate),
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant _SmoothIndexedStack oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_controller.duration != widget.duration) {
-      _controller.duration = widget.duration;
-    }
-    if (oldWidget.index != widget.index) {
-      if (widget.duration == Duration.zero) {
-        _controller.value = 1.0;
-      } else {
-        _controller.forward(from: 0.0);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final stack = IndexedStack(
-      index: widget.index,
-      children: [
-        for (var i = 0; i < widget.children.length; i++)
-          TickerMode(
-            enabled: i == widget.index,
-            child: widget.children[i],
-          ),
-      ],
-    );
-    if (widget.duration == Duration.zero) {
-      return stack;
-    }
-    return FadeTransition(
-      opacity: _opacity,
-      child: stack,
     );
   }
 }

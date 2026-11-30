@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../core/utils/url_validator.dart';
+
 class DeepLinkService {
   static const MethodChannel _channel = MethodChannel(
     'com.aerotube.youtube_downloader/deep_links',
@@ -30,7 +32,12 @@ class DeepLinkService {
   String? _normalizeMediaUrlWithDepth(String link, int depth) {
     if (depth > _maxRecursionDepth) return null;
 
-    final uri = Uri.tryParse(link.trim());
+    final trimmed = link.trim();
+    if (trimmed.isEmpty || RegExp(r'[\x00-\x1f\x7f]').hasMatch(trimmed)) {
+      return null;
+    }
+
+    final uri = Uri.tryParse(trimmed);
     if (uri == null) return null;
 
     if (uri.scheme == 'aerotube') {
@@ -39,12 +46,13 @@ class DeepLinkService {
       return _normalizeMediaUrlWithDepth(nestedUrl, depth + 1);
     }
 
-    // Accept any http(s) media URL — yt-dlp supports hundreds of extractors.
-    // YouTube remains the primary target, but Vimeo/Twitter/etc. also work.
+    // Accept any public http(s) media URL — yt-dlp supports hundreds of extractors.
     final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
     if ((scheme == 'http' || scheme == 'https') &&
-        uri.host.isNotEmpty &&
-        uri.host.contains('.')) {
+        host.isNotEmpty &&
+        host.contains('.') &&
+        !UrlValidator.isDisallowedLocalOrPrivateHost(host)) {
       return uri.toString();
     }
 

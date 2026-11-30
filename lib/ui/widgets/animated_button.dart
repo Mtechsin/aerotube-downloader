@@ -14,8 +14,8 @@ class AnimatedButton extends StatefulWidget {
     this.onPressed,
     required this.child,
     this.scale = 0.95,
-    this.duration = const Duration(milliseconds: 150),
-    this.curve = Curves.linear,
+    this.duration = AppMotion.fast,
+    this.curve = AppMotion.emphasized,
   });
 
   @override
@@ -51,7 +51,7 @@ class _AnimatedButtonState extends State<AnimatedButton> {
       tween: Tween(end: _isPressed ? widget.scale : 1.0),
       // Use the same duration in both directions for steady press feedback.
       duration: appMotionDuration(context, widget.duration),
-      curve: _isPressed ? widget.curve : AppMotion.linear,
+      curve: _isPressed ? widget.curve : AppMotion.decelerate,
       builder: (context, value, child) =>
           Transform.scale(scale: value, child: child),
       child: widget.child,
@@ -67,14 +67,21 @@ class _AnimatedButtonState extends State<AnimatedButton> {
       );
     }
 
-    return GestureDetector(
-      // Own the full bounds: children without a decoration (transparent
-      // containers, bare text) would otherwise only hit-test on their glyphs.
-      behavior: HitTestBehavior.opaque,
-      onTapDown: _handleTapDown,
-      onTapUp: _handleTapUp,
-      onTapCancel: _handleTapCancel,
-      child: content,
+    return Semantics(
+      button: true,
+      enabled: true,
+      child: FocusableActionDetector(
+        mouseCursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          // Own the full bounds: children without a decoration (transparent
+          // containers, bare text) would otherwise only hit-test on their glyphs.
+          behavior: HitTestBehavior.opaque,
+          onTapDown: _handleTapDown,
+          onTapUp: _handleTapUp,
+          onTapCancel: _handleTapCancel,
+          child: content,
+        ),
+      ),
     );
   }
 }

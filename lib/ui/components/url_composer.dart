@@ -12,6 +12,7 @@ import '../../core/utils/platform_utils.dart';
 import '../../core/utils/url_validator.dart';
 import 'aero_density.dart';
 import 'aero_progress.dart';
+import 'aero_snack.dart';
 
 /// States of the [UrlComposer] state machine.
 enum UrlComposerState {
@@ -144,7 +145,8 @@ class _UrlComposerState extends State<UrlComposer> {
   void didUpdateWidget(covariant UrlComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?.removeListener(_onControllerChanged);
+      (oldWidget.controller ?? _internalController)
+          ?.removeListener(_onControllerChanged);
       _effectiveController.addListener(_onControllerChanged);
     }
     if (oldWidget.focusNode != widget.focusNode) {
@@ -206,12 +208,7 @@ class _UrlComposerState extends State<UrlComposer> {
       if (!mounted) return;
 
       if (text.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Clipboard is empty'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        AeroSnack.info(context, message: 'Clipboard is empty');
         return;
       }
 
@@ -223,12 +220,7 @@ class _UrlComposerState extends State<UrlComposer> {
       widget.onChanged?.call(text);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not read clipboard'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        AeroSnack.error(context, message: 'Could not read clipboard');
       }
     }
   }
@@ -437,8 +429,12 @@ class _UrlComposerState extends State<UrlComposer> {
             _effectiveFocusNode.unfocus();
           }
         },
-        const SingleActivator(LogicalKeyboardKey.keyV, control: true):
-            _handlePaste,
+        const SingleActivator(LogicalKeyboardKey.keyV, control: true): () {
+          if (!widget.enabled || currentState == UrlComposerState.loading) {
+            return;
+          }
+          _handlePaste();
+        },
         const SingleActivator(LogicalKeyboardKey.enter): _submitFetch,
       },
       child: composerContainer,
@@ -537,20 +533,23 @@ class _UrlComposerState extends State<UrlComposer> {
       if (widget.onCancel != null) {
         return Tooltip(
           message: 'Cancel',
-          child: InkWell(
-            onTap: widget.onCancel,
-            borderRadius: BorderRadius.circular(buttonSize / 2),
-            child: Container(
-              width: buttonSize,
-              height: buttonSize,
-              decoration: BoxDecoration(
-                color: colors.surface3,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Symbols.close_rounded,
-                size: 18,
-                color: colors.onSurfaceMuted,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: widget.onCancel,
+              borderRadius: BorderRadius.circular(buttonSize / 2),
+              child: Ink(
+                width: buttonSize,
+                height: buttonSize,
+                decoration: BoxDecoration(
+                  color: colors.surface3,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Symbols.close_rounded,
+                  size: 18,
+                  color: colors.onSurfaceMuted,
+                ),
               ),
             ),
           ),
@@ -560,12 +559,14 @@ class _UrlComposerState extends State<UrlComposer> {
         width: buttonSize,
         height: buttonSize,
         child: Center(
-          child: SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              valueColor: AlwaysStoppedAnimation<Color>(colors.primary),
+          child: RepaintBoundary(
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(colors.primary),
+              ),
             ),
           ),
         ),
@@ -599,7 +600,7 @@ class _UrlComposerState extends State<UrlComposer> {
     }
 
     final Color bgColor = isValid ? colors.primary : colors.surface3;
-    final Color iconColor = isValid ? Colors.white : colors.onSurfaceFaint;
+    final Color iconColor = isValid ? colors.onPrimary : colors.onSurfaceFaint;
 
     return Tooltip(
       message: buttonTooltip,

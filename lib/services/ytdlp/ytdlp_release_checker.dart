@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../core/constants/app_constants.dart';
+import '../core/certificate_pinning_service.dart';
 import '../core/logging_service.dart';
 import 'ytdlp_service_windows.dart' show YtdlpException;
 
@@ -124,6 +125,9 @@ class YtdlpReleaseChecker {
             );
             return _cachedLatestVersion;
           }
+          rethrow;
+        }
+        if (CertificatePinningService().hasPinsForHost('api.github.com')) {
           rethrow;
         }
         LoggingService().warning(

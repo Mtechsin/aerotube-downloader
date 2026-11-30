@@ -59,9 +59,10 @@ class UrlSanitizer {
         caseSensitive: false,
       );
 
-      return input.replaceAllMapped(urlPattern, (match) {
+      final sanitized = input.replaceAllMapped(urlPattern, (match) {
         return _sanitizeUrl(match.group(0)!);
       });
+      return _sanitizeSensitiveData(sanitized);
     } catch (e) {
       return _sanitizeSensitiveData(input);
     }
@@ -83,7 +84,8 @@ class UrlSanitizer {
         uri.fragment,
       );
 
-      if (!hasSensitiveParam && !hasSensitiveFragment) return url;
+      final hasUserInfo = uri.userInfo.isNotEmpty;
+      if (!hasSensitiveParam && !hasSensitiveFragment && !hasUserInfo) return url;
 
       final sanitizedParams = Map<String, String>.fromEntries(
         uri.queryParameters.entries.where(
@@ -96,6 +98,7 @@ class UrlSanitizer {
       final sanitizedFragment = hasSensitiveFragment ? '' : uri.fragment;
 
       final sanitizedUri = uri.replace(
+        userInfo: '',
         queryParameters: sanitizedParams,
         fragment: sanitizedFragment,
       );
@@ -127,7 +130,10 @@ class UrlSanitizer {
   }
 
   static String _sanitizeSensitiveData(String input) {
-    String result = input;
+    String result = input.replaceAll(
+      RegExp(r'\bBearer\s+[^\s,;]+', caseSensitive: false),
+      'Bearer [REDACTED]',
+    );
 
     for (final param in _sensitiveParams) {
       final patterns = [

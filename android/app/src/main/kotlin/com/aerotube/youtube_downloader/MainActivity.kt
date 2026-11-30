@@ -172,11 +172,7 @@ class MainActivity : FlutterActivity() {
             this,
             android.Manifest.permission.READ_MEDIA_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        val images = ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.READ_MEDIA_IMAGES
-        ) == PackageManager.PERMISSION_GRANTED
-        return video || audio || images
+        return video || audio
     }
 
     private fun canWritePublicDownloads(): Boolean {
@@ -207,7 +203,7 @@ class MainActivity : FlutterActivity() {
     private fun resolveStorageAccessNow(): Boolean {
         if (canWritePublicDownloads()) return true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return isExternalStorageManagerGranted() || hasMediaPermissions()
+            return isExternalStorageManagerGranted()
         }
         return hasLegacyStoragePermission()
     }
@@ -388,12 +384,37 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun isAllowedShareFile(file: File): Boolean {
+        val canonical = try {
+            file.canonicalPath
+        } catch (_: Exception) {
+            return false
+        }
+        val allowedRoots = listOfNotNull(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            getExternalFilesDir(null),
+            cacheDir,
+        )
+        return allowedRoots.any { root ->
+            val rootCanonical = try {
+                root.canonicalPath
+            } catch (_: Exception) {
+                return@any false
+            }
+            canonical == rootCanonical || canonical.startsWith(rootCanonical + File.separator)
+        }
+    }
+
     private fun getShareableContentUri(file: File): Uri {
+        if (!isAllowedShareFile(file)) {
+            throw SecurityException("Refusing to share file outside allowed directories")
+        }
         val authority = "${applicationContext.packageName}.fileprovider"
         try {
             return FileProvider.getUriForFile(applicationContext, authority, file)
         } catch (e: Exception) {
-            Log.w(TAG, "FileProvider failed for ${file.absolutePath}, trying MediaStore", e)
+            Log.w(TAG, "FileProvider failed for ${file.name}, trying MediaStore", e)
         }
 
         // Public Downloads files: resolve via MediaStore DATA column.
@@ -410,45 +431,72 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "MediaStore lookup failed for ${file.absolutePath}", e)
+                Log.w(TAG, "MediaStore lookup failed for ${file.name}", e)
             }
         }
 
+        // Clean stale share_* temp files older than 1 hour before creating a new one.
+        val cutoff = System.currentTimeMillis() - 3600_000L
+        cacheDir.listFiles { f -> f.name.startsWith("share_") && f.lastModified() < cutoff }
+            ?.forEach { it.delete() }
+
         // Last resort: copy into cache and share from FileProvider cache.
-        val cacheCopy = File(cacheDir, "share_${System.currentTimeMillis()}_${file.name}")
+        val safeName = File(file.name).name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cacheCopy = File(cacheDir, "share_${System.currentTimeMillis()}_$safeName")
         file.copyTo(cacheCopy, overwrite = true)
         return FileProvider.getUriForFile(applicationContext, authority, cacheCopy)
+    }
+
+    private fun sanitizeDisplayName(displayName: String): String? {
+        val base = File(displayName.trim()).name
+        if (base.isEmpty() || base == "." || base == ".." || base.contains('/') || base.contains('\\')) {
+            return null
+        }
+        return base
     }
 
     private fun publishFileToMediaStoreDownloads(sourcePath: String, displayName: String, mimeType: String?): Boolean {
         val source = File(sourcePath)
         if (!source.exists() || !source.isFile) return false
+        val safeName = sanitizeDisplayName(displayName) ?: return false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var insertedUri: Uri? = null
             return try {
                 val resolver = contentResolver
                 val relativePath = Environment.DIRECTORY_DOWNLOADS + "/AeroTube"
                 val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                     put(MediaStore.Downloads.MIME_TYPE, mimeType ?: MimeTypeMap.getSingleton()
-                        .getMimeTypeFromExtension(displayName.substringAfterLast('.', "").lowercase())
+                        .getMimeTypeFromExtension(safeName.substringAfterLast('.', "").lowercase())
                         ?: "application/octet-stream")
                     put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
                 val uri = resolver.insert(collection, values) ?: return false
-                resolver.openOutputStream(uri)?.use { out ->
+                insertedUri = uri
+                val outStream = resolver.openOutputStream(uri)
+                if (outStream == null) {
+                    resolver.delete(uri, null, null)
+                    return false
+                }
+                outStream.use { out ->
                     source.inputStream().use { input ->
                         input.copyTo(out)
                     }
-                } ?: return false
+                }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                Log.d(TAG, "Published $displayName to MediaStore Downloads: $uri")
+                Log.d(TAG, "Published $safeName to MediaStore Downloads: $uri")
                 true
             } catch (e: Exception) {
+                insertedUri?.let { uri ->
+                    try {
+                        contentResolver.delete(uri, null, null)
+                    } catch (_: Exception) {}
+                }
                 Log.e(TAG, "MediaStore publish failed for $sourcePath", e)
                 false
             }
@@ -458,7 +506,10 @@ class MainActivity : FlutterActivity() {
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val aeroTubeDir = File(publicDir, "AeroTube")
             if (!aeroTubeDir.exists()) aeroTubeDir.mkdirs()
-            val dest = File(aeroTubeDir, displayName)
+            val dest = File(aeroTubeDir, safeName)
+            if (!dest.canonicalPath.startsWith(aeroTubeDir.canonicalPath + File.separator)) {
+                return false
+            }
             source.copyTo(dest, overwrite = true)
             android.media.MediaScannerConnection.scanFile(
                 this,
@@ -613,7 +664,7 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     val mimeType = call.argument<String>("mimeType")
-                    Thread {
+                    lifecycleScope.launch(Dispatchers.IO) {
                         val ok = publishFileToMediaStoreDownloads(sourcePath, displayName, mimeType)
                         runOnUiThread {
                             try {
@@ -622,7 +673,7 @@ class MainActivity : FlutterActivity() {
                                 Log.w(TAG, "Failed to deliver MediaStore publish result", e)
                             }
                         }
-                    }.start()
+                    }
                 }
                 "getExternalDownloadDir" -> {
                     try {
@@ -1385,35 +1436,13 @@ class MainActivity : FlutterActivity() {
                             // Downloads app not available, fall through
                         }
 
-                        // 2. Try ACTION_VIEW with DocumentsUI / FileProvider / directory uri
+                        // 2. Fallback: open system Downloads UI via DownloadManager
                         if (!launched) {
                             try {
-                                val authority = "${applicationContext.packageName}.fileprovider"
-                                val folderUri = try {
-                                    FileProvider.getUriForFile(applicationContext, authority, folder)
-                                } catch (_: Exception) {
-                                    Uri.parse(folder.absolutePath)
-                                }
-                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(folderUri, "resource/folder")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                val dmIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 }
-                                startActivity(viewIntent)
-                                launched = true
-                            } catch (_: Exception) {
-                                // Folder intent not supported, try generic
-                            }
-                        }
-
-                        // 3. Fallback: try generic file manager intent
-                        if (!launched) {
-                            try {
-                                val genericIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(Uri.parse(folder.absolutePath), "*/*")
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                startActivity(genericIntent)
+                                startActivity(dmIntent)
                                 launched = true
                             } catch (e: ActivityNotFoundException) {
                                 Log.e(TAG, "No activity found to open folder: $folderPath", e)
@@ -1451,10 +1480,10 @@ class MainActivity : FlutterActivity() {
     private fun extractDeepLink(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_VIEW) return null
 
-        val uri = intent.data?.toString()?.takeIf { it.isNotBlank() }
-        if (uri != null) {
-            Log.d(TAG, "Received deep link: $uri")
-        }
+        val data = intent.data ?: return null
+        val uri = data.toString().takeIf { it.isNotBlank() } ?: return null
+        val redacted = data.buildUpon().clearQuery().fragment(null).build().toString()
+        Log.d(TAG, "Received deep link: $redacted")
         return uri
     }
 
@@ -1462,27 +1491,14 @@ class MainActivity : FlutterActivity() {
         return try {
             val file = File(path)
             if (!file.exists()) return false
-
-            // Try chmod via Runtime.exec
-            try {
-                val chmodProcess = Runtime.getRuntime().exec(arrayOf("chmod", "755", path))
-                chmodProcess.inputStream.bufferedReader().use { it.readText() }
-                chmodProcess.errorStream.bufferedReader().use { it.readText() }
-                val exitCode = chmodProcess.waitFor()
-                if (exitCode == 0) return true
-            } catch (e: Exception) {
-                // chmod via exec failed, try reflection
+            val canonical = file.canonicalPath
+            val allowedRoots = listOfNotNull(filesDir, noBackupFilesDir)
+            val inAppDir = allowedRoots.any { root ->
+                val rootPath = root.canonicalPath
+                canonical == rootPath || canonical.startsWith(rootPath + File.separator)
             }
-
-            // Try using File.setExecutable via reflection (API 21+)
-            try {
-                val method: Method = File::class.java.getMethod("setExecutable", Boolean::class.javaPrimitiveType, Boolean::class.java)
-                return method.invoke(file, true, false) as Boolean
-            } catch (e: Exception) {
-                // Reflection also failed
-            }
-
-            false
+            if (!inAppDir) return false
+            file.setExecutable(true, true)
         } catch (e: Exception) {
             false
         }

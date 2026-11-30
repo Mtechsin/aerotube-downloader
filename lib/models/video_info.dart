@@ -136,31 +136,62 @@ class VideoInfo with VideoDisplayItem {
     required this.description,
     required this.viewCount,
     required this.uploadDate,
-    required this.formats,
+    required List<FormatInfo> formats,
     required this.url,
     required this.subtitles,
-  });
+  }) : formats = List<FormatInfo>.of(formats);
+
+  static int? _asInt(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v) ?? double.tryParse(v)?.toInt();
+    return null;
+  }
+
+  static double? _asDouble(dynamic v) {
+    if (v == null) return null;
+    if (v is double) return v;
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v);
+    return null;
+  }
+
+  static Map<String, dynamic>? _asMap(dynamic v) {
+    if (v is Map<String, dynamic>) return v;
+    if (v is Map) {
+      return v.map((k, val) => MapEntry(k.toString(), val));
+    }
+    return null;
+  }
 
   factory VideoInfo.fromJson(Map<String, dynamic> json) {
-    final formatsList =
-        (json['formats'] as List<dynamic>?)
-            ?.map((f) => FormatInfo.fromJson(f as Map<String, dynamic>))
-            .toList() ??
-        [];
+    final rawFormats = json['formats'];
+    final formatsList = <FormatInfo>[];
+    if (rawFormats is List) {
+      for (final f in rawFormats) {
+        final map = _asMap(f);
+        if (map != null) {
+          formatsList.add(FormatInfo.fromJson(map));
+        }
+      }
+    }
 
     final subsList = <SubtitleTrack>[];
     final officialLangs = <String>{};
 
     // Parse official subtitles
-    if (json['subtitles'] != null && json['subtitles'] is Map) {
-      final subsMap = json['subtitles'] as Map<String, dynamic>;
+    final subsMap = _asMap(json['subtitles']);
+    if (subsMap != null) {
       subsMap.forEach((lang, details) {
         String name = lang;
         String? ext;
         if (details is List && details.isNotEmpty) {
-          final detail = details.first as Map<String, dynamic>;
-          name = detail['name'] ?? lang;
-          ext = detail['ext'];
+          final detail = _asMap(details.first);
+          if (detail != null) {
+            name = detail['name']?.toString() ?? lang;
+            ext = detail['ext']?.toString();
+          }
         }
         officialLangs.add(lang);
         subsList.add(
@@ -175,17 +206,18 @@ class VideoInfo with VideoDisplayItem {
     }
 
     // Parse auto-generated captions
-    if (json['automatic_captions'] != null &&
-        json['automatic_captions'] is Map) {
-      final autoMap = json['automatic_captions'] as Map<String, dynamic>;
+    final autoMap = _asMap(json['automatic_captions']);
+    if (autoMap != null) {
       autoMap.forEach((lang, details) {
         if (officialLangs.contains(lang)) return;
         String name = lang;
         String? ext;
         if (details is List && details.isNotEmpty) {
-          final detail = details.first as Map<String, dynamic>;
-          name = detail['name'] ?? lang;
-          ext = detail['ext'];
+          final detail = _asMap(details.first);
+          if (detail != null) {
+            name = detail['name']?.toString() ?? lang;
+            ext = detail['ext']?.toString();
+          }
         }
         subsList.add(
           SubtitleTrack(
@@ -212,22 +244,27 @@ class VideoInfo with VideoDisplayItem {
       return a.name.compareTo(b.name);
     });
 
+    final idStr = json['id']?.toString() ?? '';
     return VideoInfo(
-      id: json['id'] ?? '',
-      title: json['title'] ?? 'Unknown Title',
-      channel: json['channel'] ?? json['uploader'] ?? 'Unknown Channel',
-      channelUrl: json['channel_url'] ?? json['uploader_url'] ?? '',
-      thumbnailUrl: json['thumbnail'] ?? '',
-      duration: json['duration']?.toInt() ?? 0,
-      description: json['description'] ?? '',
-      viewCount: json['view_count']?.toInt() ?? 0,
-      uploadDate: json['upload_date'] ?? '',
+      id: idStr,
+      title: json['title']?.toString() ?? 'Unknown Title',
+      channel: json['channel']?.toString() ??
+          json['uploader']?.toString() ??
+          'Unknown Channel',
+      channelUrl: json['channel_url']?.toString() ??
+          json['uploader_url']?.toString() ??
+          '',
+      thumbnailUrl: json['thumbnail']?.toString() ?? '',
+      duration: _asInt(json['duration']) ?? 0,
+      description: json['description']?.toString() ?? '',
+      viewCount: _asInt(json['view_count']) ?? 0,
+      uploadDate: json['upload_date']?.toString() ?? '',
       formats: formatsList,
       // M25: do not fall back to json['url'] — that is often a CDN stream
       // URL, not the watch page. Prefer webpage_url, else derive from id.
-      url: json['webpage_url'] ??
-          ((json['id'] is String && (json['id'] as String).isNotEmpty)
-              ? 'https://www.youtube.com/watch?v=${json['id']}'
+      url: json['webpage_url']?.toString() ??
+          (idStr.isNotEmpty
+              ? 'https://www.youtube.com/watch?v=$idStr'
               : ''),
       subtitles: subsList,
     );
@@ -359,15 +396,20 @@ class VideoInfo with VideoDisplayItem {
       final all = audioOnlyFormats;
       return all.isNotEmpty ? all.first : null;
     }
-    // No need to sort filtered list (already in descending bitrate order
-    // via audioOnlyFormats). Use linear scan to avoid O(n log n) sort.
-    var best = formats.first;
+    // Prefer original (untagged) tracks over dubbed language tracks.
+    final originals = formats.where((f) => !f.hasLanguageTag).toList();
+    final pool = originals.isNotEmpty ? originals : formats;
+    var best = pool.first;
     if (quality == AudioQuality.low) {
-      for (final f in formats) {
-        if ((f.audioBitrate ?? 0) < (best.audioBitrate ?? 0)) best = f;
+      const unknownBitrate = 1 << 30;
+      for (final f in pool) {
+        if ((f.audioBitrate ?? unknownBitrate) <
+            (best.audioBitrate ?? unknownBitrate)) {
+          best = f;
+        }
       }
     } else {
-      for (final f in formats) {
+      for (final f in pool) {
         if ((f.audioBitrate ?? 0) > (best.audioBitrate ?? 0)) best = f;
       }
     }
@@ -494,20 +536,20 @@ class FormatInfo {
       formatId: json['format_id']?.toString() ?? '',
       formatNote: json['format_note']?.toString(),
       extension: json['ext']?.toString(),
-      width: json['width']?.toInt(),
-      height: json['height']?.toInt(),
-      fps: json['fps']?.toDouble(),
+      width: VideoInfo._asInt(json['width']),
+      height: VideoInfo._asInt(json['height']),
+      fps: VideoInfo._asDouble(json['fps']),
       videoCodec: hasVideo ? vcodec?.toString() : null,
       audioCodec: hasAudio ? acodec?.toString() : null,
-      filesize: json['filesize']?.toInt(),
-      filesizeApprox: json['filesize_approx']?.toInt(),
-      tbr: (json['tbr'] as num?)?.toDouble(),
-      audioBitrate: json['abr']?.toInt(),
-      videoBitrate: json['vbr']?.toInt(),
+      filesize: VideoInfo._asInt(json['filesize']),
+      filesizeApprox: VideoInfo._asInt(json['filesize_approx']),
+      tbr: VideoInfo._asDouble(json['tbr']),
+      audioBitrate: VideoInfo._asInt(json['abr']),
+      videoBitrate: VideoInfo._asInt(json['vbr']),
       hasAudio: hasAudio,
       hasVideo: hasVideo,
       dynamicRange: json['dynamic_range']?.toString(),
-      sampleRate: json['asr']?.toInt(),
+      sampleRate: VideoInfo._asInt(json['asr']),
       language: json['language']?.toString(),
       url: json['url']?.toString(),
     );

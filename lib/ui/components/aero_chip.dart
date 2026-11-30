@@ -1,5 +1,6 @@
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
@@ -113,12 +114,17 @@ class _AeroChipState extends State<AeroChip> {
     if (widget.onDeleted != null) {
       children.add(const SizedBox(width: 4));
       children.add(
-        GestureDetector(
-          onTap: widget.enabled ? widget.onDeleted : null,
-          child: Icon(
-            Symbols.close_rounded,
-            size: isCompact ? 14 : 16,
-            color: fgColor,
+        Semantics(
+          button: true,
+          enabled: widget.enabled,
+          label: widget.text != null ? 'Remove ${widget.text}' : 'Remove',
+          child: GestureDetector(
+            onTap: widget.enabled ? widget.onDeleted : null,
+            child: Icon(
+              Symbols.close_rounded,
+              size: isCompact ? 14 : 16,
+              color: fgColor,
+            ),
           ),
         ),
       );
@@ -190,7 +196,7 @@ class _AeroChipState extends State<AeroChip> {
       enabled: widget.enabled,
       selected: widget.selected,
       label: widget.text,
-      excludeSemantics: widget.text != null,
+      excludeSemantics: widget.text != null && widget.onDeleted == null,
       child: chip,
     );
 
@@ -372,10 +378,22 @@ class _FormatChipState extends State<FormatChip> {
     );
 
     if (widget.onTap != null && widget.enabled) {
-      chip = MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        cursor: SystemMouseCursors.click,
+      chip = FocusableActionDetector(
+        enabled: widget.enabled,
+        mouseCursor: SystemMouseCursors.click,
+        onShowHoverHighlight: (v) => setState(() => _isHovered = v),
+        shortcuts: const <ShortcutActivator, Intent>{
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap?.call();
+              return null;
+            },
+          ),
+        },
         child: GestureDetector(
           onTap: widget.onTap,
           behavior: HitTestBehavior.opaque,
@@ -384,6 +402,13 @@ class _FormatChipState extends State<FormatChip> {
       );
     }
 
-    return chip;
+    return Semantics(
+      container: true,
+      button: widget.onTap != null,
+      enabled: widget.enabled,
+      selected: widget.selected,
+      label: widget.label,
+      child: chip,
+    );
   }
 }

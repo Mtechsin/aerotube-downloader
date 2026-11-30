@@ -54,7 +54,7 @@ void main() {
 
       // Initialize services
       final settingsService = SettingsService();
-      final authService = AuthService();
+      final authService = services.authService;
 
       // Batch all independent cold-start I/O in parallel
       await Future.wait([

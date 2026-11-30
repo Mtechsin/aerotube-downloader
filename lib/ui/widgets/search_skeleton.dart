@@ -20,26 +20,32 @@ class SearchSkeleton extends StatefulWidget {
 class _SearchSkeletonState extends State<SearchSkeleton>
     with SingleTickerProviderStateMixin {
   AnimationController? _shimmerController;
+  bool _wantsShimmer = false;
+  bool _shimmerSyncScheduled = false;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final settingsProvider = Provider.of<PlatformSettingsProvider?>(context);
-    final enableAnimations =
-        (settingsProvider?.enableAnimations ?? true) &&
-        !MediaQuery.disableAnimationsOf(context);
-
-    if (!enableAnimations) {
-      _shimmerController?.stop();
-    } else {
+  void _requestShimmer(bool enableAnimations) {
+    final running = _shimmerController?.isAnimating ?? false;
+    if (_wantsShimmer == enableAnimations && running == enableAnimations) {
+      return;
+    }
+    _wantsShimmer = enableAnimations;
+    if (_shimmerSyncScheduled) return;
+    _shimmerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _shimmerSyncScheduled = false;
+      if (!mounted) return;
+      if (!_wantsShimmer) {
+        _shimmerController?.stop();
+        setState(() {});
+        return;
+      }
       _shimmerController ??= AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 1200),
       );
-      if (!_shimmerController!.isAnimating) {
-        _shimmerController!.repeat();
-      }
-    }
+      if (!_shimmerController!.isAnimating) _shimmerController!.repeat();
+      setState(() {});
+    });
   }
 
   @override
@@ -85,6 +91,12 @@ class _SearchSkeletonState extends State<SearchSkeleton>
 
   @override
   Widget build(BuildContext context) {
+    final enableAnimations =
+        (context.select<PlatformSettingsProvider?, bool>(
+          (p) => p?.enableAnimations ?? true,
+        )) &&
+        !MediaQuery.disableAnimationsOf(context);
+    _requestShimmer(enableAnimations);
     final colors = context.aero;
     final baseColor = colors.surface2;
     final shimmerColor = colors.surface3;
@@ -165,7 +177,7 @@ class _SearchSkeletonState extends State<SearchSkeleton>
         physics: const NeverScrollableScrollPhysics(),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 380,
-          mainAxisExtent: 310,
+          mainAxisExtent: 326,
           crossAxisSpacing: AeroSpace.lg,
           mainAxisSpacing: AeroSpace.lg,
         ),

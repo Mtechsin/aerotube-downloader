@@ -22,11 +22,7 @@ class HistoryDownloadsTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final List<DownloadItem> downloads = PlatformUtils.isMobile
         ? context.select<MobileDownloadProvider, List<DownloadItem>>(
-            (p) => [
-              ...p.completedDownloads,
-              ...p.failedDownloads,
-              ...p.cancelledDownloads,
-            ],
+            (p) => p.historyDownloads,
           )
         : context.select<DownloadProvider, List<DownloadItem>>(
             (p) => p.historyDownloads,

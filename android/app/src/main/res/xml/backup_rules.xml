@@ -8,8 +8,12 @@
 
     <!-- Exclude secure storage and auth-related shared prefs. -->
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
-    <exclude domain="sharedpref" path="flutter." />
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
 
-    <!-- Exclude the yt-dlp binary cache directory. -->
+    <!-- Exclude cookies, auth metadata, logs, WebView state, and yt-dlp binary cache. -->
+    <exclude domain="file" path="cookies.txt" />
+    <exclude domain="file" path="youtube_auth.json" />
+    <exclude domain="file" path="logs/" />
+    <exclude domain="root" path="app_webview/" />
     <exclude domain="file" path="yt-dlp/" />
 </full-backup-content>

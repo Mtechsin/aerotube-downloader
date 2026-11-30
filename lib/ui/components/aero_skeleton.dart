@@ -17,38 +17,70 @@ class AeroShimmerScope extends StatefulWidget {
     this.duration = const Duration(milliseconds: 1350),
   });
 
-  static Animation<double>? maybeOf(BuildContext context) {
+  static _AeroShimmerData? _maybeDataOf(BuildContext context) {
     return context
         .dependOnInheritedWidgetOfExactType<_AeroShimmerInherited>()
-        ?.notifier;
+        ?.data;
   }
+
+  static Animation<double>? maybeOf(BuildContext context) =>
+      _maybeDataOf(context)?.controller;
 
   @override
   State<AeroShimmerScope> createState() => _AeroShimmerScopeState();
 }
 
+class _AeroShimmerData {
+  final AnimationController? controller;
+  final bool isAnimating;
+
+  const _AeroShimmerData({
+    required this.controller,
+    required this.isAnimating,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _AeroShimmerData &&
+          controller == other.controller &&
+          isAnimating == other.isAnimating;
+
+  @override
+  int get hashCode => Object.hash(controller, isAnimating);
+}
+
 class _AeroShimmerScopeState extends State<AeroShimmerScope>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  bool _isAnimating = false;
+  bool _wantsShimmer = false;
+  bool _shimmerSyncScheduled = false;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final effective = appMotionDuration(context, widget.duration);
-    if (effective == Duration.zero) {
-      _controller?.stop();
-    } else {
+  void _requestShimmer(Duration effective) {
+    final run = effective > Duration.zero;
+    if (_wantsShimmer == run && _isAnimating == run) return;
+    _wantsShimmer = run;
+    if (_shimmerSyncScheduled) return;
+    _shimmerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _shimmerSyncScheduled = false;
+      if (!mounted) return;
+      if (!_wantsShimmer) {
+        _controller?.stop();
+        if (_isAnimating) setState(() => _isAnimating = false);
+        return;
+      }
       final ctrl = _controller ??= AnimationController(
         vsync: this,
-        duration: effective,
+        duration: widget.duration,
       );
-      if (ctrl.duration != effective) {
-        ctrl.duration = effective;
+      if (ctrl.duration != widget.duration) {
+        ctrl.duration = widget.duration;
       }
-      if (!ctrl.isAnimating) {
-        ctrl.repeat();
-      }
-    }
+      if (!ctrl.isAnimating) ctrl.repeat();
+      if (!_isAnimating) setState(() => _isAnimating = true);
+    });
   }
 
   @override
@@ -59,18 +91,28 @@ class _AeroShimmerScopeState extends State<AeroShimmerScope>
 
   @override
   Widget build(BuildContext context) {
+    _requestShimmer(appMotionDuration(context, widget.duration));
     return _AeroShimmerInherited(
-      notifier: _controller,
+      data: _AeroShimmerData(
+        controller: _controller,
+        isAnimating: _isAnimating,
+      ),
       child: widget.child,
     );
   }
 }
 
-class _AeroShimmerInherited extends InheritedNotifier<AnimationController> {
+class _AeroShimmerInherited extends InheritedWidget {
+  final _AeroShimmerData data;
+
   const _AeroShimmerInherited({
-    super.notifier,
+    required this.data,
     required super.child,
   });
+
+  @override
+  bool updateShouldNotify(covariant _AeroShimmerInherited oldWidget) =>
+      data != oldWidget.data;
 }
 
 /// A skeleton placeholder bar/box that renders a smooth diagonal line shimmer
@@ -93,9 +135,10 @@ class AeroSkeletonBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final aero = context.aero;
-    final animation = AeroShimmerScope.maybeOf(context);
+    final shimmerData = AeroShimmerScope._maybeDataOf(context);
+    final animation = shimmerData?.controller;
     final radius = borderRadius ?? AeroRadius.smBorderRadius;
-    final isAnimating = animation != null && animation.status != AnimationStatus.dismissed;
+    final isAnimating = animation != null && (shimmerData?.isAnimating ?? false);
 
     Widget box = !isAnimating
         ? Container(

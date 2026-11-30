@@ -36,11 +36,11 @@ class SectionHeader extends StatelessWidget {
         );
 
     final titleText = Text(
-      title.toUpperCase(),
+      title,
       style: AeroText.label.copyWith(
         color: colors.onSurfaceMuted,
         fontWeight: FontWeight.w700,
-        letterSpacing: 0.8,
+        letterSpacing: 0.1,
       ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,

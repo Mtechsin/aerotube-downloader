@@ -266,6 +266,8 @@ class DownloadService : Service() {
         }
     }
 
+    private val stopLock = Any()
+
     /**
      * Attach a download to the already-running service. Returns false when
      * the service is in the middle of stopping, so the caller can start a
@@ -280,10 +282,15 @@ class DownloadService : Service() {
         userAgent: String?,
         title: String
     ): Boolean {
-        if (stopping) return false
-        val run = Runnable {
-            if (stopping) return@Runnable
+        synchronized(stopLock) {
+            if (stopping) return false
             mainHandler.removeCallbacks(idleStopRunnable)
+        }
+        val run = Runnable {
+            synchronized(stopLock) {
+                if (stopping) return@Runnable
+                mainHandler.removeCallbacks(idleStopRunnable)
+            }
             startInForegroundIfNeeded(title, 0)
             registerDownload(downloadId, url, outputPath, format, cookiesPath, userAgent, title)
         }
@@ -332,9 +339,11 @@ class DownloadService : Service() {
     }
 
     private fun stopForegroundNow() {
-        if (stopping) return
-        stopping = true
-        mainHandler.removeCallbacks(idleStopRunnable)
+        synchronized(stopLock) {
+            if (stopping) return
+            stopping = true
+            mainHandler.removeCallbacks(idleStopRunnable)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {

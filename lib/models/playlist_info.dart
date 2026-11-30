@@ -20,12 +20,14 @@ class PlaylistInfo {
   int get selectedCount => videos.where((v) => v.isSelected).length;
 
   factory PlaylistInfo.fromJson(Map<String, dynamic> json) {
+    final entries = json['entries'];
     return PlaylistInfo(
-      id: json['id'] ?? '',
-      title: json['title'] ?? 'Unknown Playlist',
-      uploader: json['uploader'] ?? json['uploader_id'] ?? '',
-      description: json['description'],
-      videoCount: json['entries'] != null ? (json['entries'] as List).length : 0,
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'Unknown Playlist',
+      uploader:
+          json['uploader']?.toString() ?? json['uploader_id']?.toString() ?? '',
+      description: json['description']?.toString(),
+      videoCount: entries is List ? entries.length : 0,
       videos: [], // Populated separately normally
     );
   }
@@ -71,19 +73,37 @@ class PlaylistVideoItem with VideoDisplayItem {
   String get uploader => channel;
 
   factory PlaylistVideoItem.fromJson(Map<String, dynamic> json) {
+    final rawThumbs = json['thumbnails'];
+    String? thumbUrl;
+    if (rawThumbs is List && rawThumbs.isNotEmpty) {
+      final last = rawThumbs.last;
+      if (last is Map) {
+        thumbUrl = last['url']?.toString();
+      }
+    }
+    thumbUrl ??= json['thumbnail']?.toString();
+
+    final rawViews = json['view_count'];
+    final viewCount = rawViews is int
+        ? rawViews
+        : (rawViews is num
+              ? rawViews.toInt()
+              : int.tryParse(rawViews?.toString() ?? ''));
+
+    final idStr = json['id']?.toString() ?? '';
     return PlaylistVideoItem(
-      id: json['id'] ?? '',
-      title: json['title'] ?? 'Unknown Title',
-      channel: json['uploader'] ?? json['channel'] ?? '',
-      duration: json['duration'] is num 
-          ? (json['duration'] as num).toInt() 
+      id: idStr,
+      title: json['title']?.toString() ?? 'Unknown Title',
+      channel: json['uploader']?.toString() ?? json['channel']?.toString() ?? '',
+      duration: json['duration'] is num
+          ? (json['duration'] as num).toInt()
           : (double.tryParse(json['duration']?.toString() ?? '0')?.toInt() ?? 0),
-      thumbnailUrl: json['thumbnails'] != null && (json['thumbnails'] as List).isNotEmpty
-          ? (json['thumbnails'] as List).last['url']
-          : json['thumbnail'],
-      url: json['url'] ?? json['webpage_url'] ?? 'https://youtube.com/watch?v=${json['id']}',
-      viewCount: json['view_count'],
-      uploadDate: json['upload_date'],
+      thumbnailUrl: thumbUrl,
+      url: json['url']?.toString() ??
+          json['webpage_url']?.toString() ??
+          'https://youtube.com/watch?v=$idStr',
+      viewCount: viewCount,
+      uploadDate: json['upload_date']?.toString(),
     );
   }
 

@@ -768,11 +768,13 @@ class VideoProvider extends ChangeNotifier {
 
       if (anyApplied) {
         // H11: preserve the user's selection across probe-driven reprocessing.
+        final prevAudioOnly = _audioOnly;
         final prevHeight = _selectedResolution?.height;
         final prevAudioId = _selectedAudioMergeStream?.formatId;
         final prevOverrideId = _selectedVideoFormatOverride?.formatId;
         _cachedResolutions = null;
         _processFormats(probeSizes: false);
+        _audioOnly = prevAudioOnly;
         if (prevHeight != null) {
           _selectedResolution = _availableResolutions.firstWhere(
             (r) => r.height == prevHeight,

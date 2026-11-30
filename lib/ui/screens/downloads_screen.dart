@@ -20,6 +20,7 @@ import '../components/aero_card.dart';
 import '../components/aero_chip.dart';
 import '../components/aero_density.dart';
 import '../components/aero_dialog.dart';
+import '../components/aero_snack.dart';
 import '../components/aero_text_field.dart';
 import '../components/empty_state.dart';
 import '../components/section_header.dart';
@@ -80,7 +81,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             (p) => p.historyDownloads.length,
           );
 
-    return SafeArea(
+    return ColoredBox(
+      color: aero.bg,
+      child: SafeArea(
       child: Column(
         children: [
           _buildHeader(context, aero),
@@ -105,22 +108,30 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           ),
           const SizedBox(height: AeroSpace.md),
 
-          // Content View with shared-axis expressive transition
+          // Content View with directional fade + slide transition
           Expanded(
             child: AnimatedSwitcher(
-              duration: appMotionDuration(context, AppMotion.short),
+              duration: appMotionDuration(context, AppMotion.medium),
               switchInCurve: AppMotion.decelerate,
               switchOutCurve: AppMotion.accelerate,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: Offset(_selectedIndex == 0 ? -0.03 : 0.03, 0),
-                    end: Offset.zero,
-                  ).animate(animation),
-                  child: child,
-                ),
-              ),
+              layoutBuilder: aeroFillSwitcherLayout,
+              transitionBuilder: (child, animation) {
+                final isIncoming = child.key == ValueKey(_selectedIndex);
+                final sign = _selectedIndex == 0 ? -1.0 : 1.0;
+                final offsetBegin = isIncoming
+                    ? Offset(0.03 * sign, 0)
+                    : Offset(-0.03 * sign, 0);
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: offsetBegin,
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                );
+              },
               child: KeyedSubtree(
                 key: ValueKey(_selectedIndex),
                 child: _selectedIndex == 0
@@ -130,6 +141,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -152,26 +164,13 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
       final opened = await FileActionService().openFolder(outputPath);
       if (!opened && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Downloads folder: $outputPath'),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-        );
+        AeroSnack.info(context, message: 'Downloads folder: $outputPath');
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not open downloads folder: $e'),
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
+        AeroSnack.error(
+          context,
+          message: 'Could not open downloads folder: $e',
         );
       }
     }
@@ -351,11 +350,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final segmentWidth = (constraints.maxWidth - 8) / 2;
+          final segmentWidth = constraints.maxWidth / 2;
           return Stack(
+            clipBehavior: Clip.hardEdge,
             children: [
               AnimatedPositioned(
-                duration: appMotionDuration(context, AppMotion.short),
+                duration: appMotionDuration(context, AppMotion.medium),
                 curve: AppMotion.emphasized,
                 left: _selectedIndex == 0 ? 0 : segmentWidth,
                 width: segmentWidth,
@@ -369,21 +369,24 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   ),
                 ),
               ),
-              Row(
-                children: [
-                  _buildSegment(
-                    context,
-                    label: 'Active',
-                    count: activeCount,
-                    index: 0,
-                  ),
-                  _buildSegment(
-                    context,
-                    label: 'History',
-                    count: historyCount,
-                    index: 1,
-                  ),
-                ],
+              Material(
+                type: MaterialType.transparency,
+                child: Row(
+                  children: [
+                    _buildSegment(
+                      context,
+                      label: 'Active',
+                      count: activeCount,
+                      index: 0,
+                    ),
+                    _buildSegment(
+                      context,
+                      label: 'History',
+                      count: historyCount,
+                      index: 1,
+                    ),
+                  ],
+                ),
               ),
             ],
           );
@@ -402,9 +405,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     final isSelected = _selectedIndex == index;
 
     return Expanded(
-      child: InkWell(
-        borderRadius: AeroRadius.mdBorderRadius,
-        onTap: () => setState(() => _selectedIndex = index),
+      child: Semantics(
+        button: true,
+        selected: isSelected,
+        child: InkWell(
+          borderRadius: AeroRadius.mdBorderRadius,
+          onTap: () => setState(() => _selectedIndex = index),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 10),
           alignment: Alignment.center,
@@ -433,7 +439,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   child: Text(
                     count.toString(),
                     style: AeroText.caption.withTabularFigures().copyWith(
-                      color: isSelected ? Colors.white : aero.onSurfaceMuted,
+                      color: isSelected ? aero.onPrimary : aero.onSurfaceMuted,
                       fontWeight: FontWeight.w700,
                       fontSize: 11,
                     ),
@@ -443,6 +449,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -495,7 +502,7 @@ class _ActiveDownloadsView extends StatelessWidget {
       );
     }
     return ListView.builder(
-      cacheExtent: 400,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(400),
       padding: const EdgeInsets.symmetric(
         horizontal: AeroSpace.lg,
         vertical: AeroSpace.sm,
@@ -893,52 +900,64 @@ class _HistoryDownloadsViewState extends State<_HistoryDownloadsView> {
                       title: 'No matching downloads',
                       description: 'Try adjusting your search or filters',
                     )
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AeroSpace.lg,
-                        vertical: AeroSpace.xs,
-                      ),
-                      children: [
-                        for (final group in HistoryDateGroup.values)
-                          if (grouped.containsKey(group) &&
-                              grouped[group]!.isNotEmpty) ...[
-                            SectionHeader(title: group.title),
-                            for (final item in grouped[group]!)
-                              DownloadItemCard(
-                                key: ValueKey(item.id),
-                                item: item,
-                                isHistory: true,
-                                showCheckbox: showCheckboxes,
-                                isSelected: _selectedIds.contains(item.id),
-                                onSelectChanged: (checked) {
-                                  setState(() {
-                                    if (checked == true) {
-                                      _selectedIds.add(item.id);
-                                    } else {
-                                      _selectedIds.remove(item.id);
-                                    }
-                                  });
-                                },
-                                onDelete: () =>
-                                    _handleDeleteSingle(context, item),
-                                onRetry:
-                                    (item.status == DownloadStatus.failed ||
-                                        item.status == DownloadStatus.cancelled)
-                                    ? () {
-                                        if (PlatformUtils.isMobile) {
-                                          context
-                                              .read<MobileDownloadProvider>()
-                                              .retryDownload(item.id);
-                                        } else {
-                                          context
-                                              .read<DownloadProvider>()
-                                              .retryDownload(item.id);
-                                        }
+                  : Builder(
+                      builder: (context) {
+                        final flatEntries = <Object>[];
+                        for (final group in HistoryDateGroup.values) {
+                          final items = grouped[group];
+                          if (items != null && items.isNotEmpty) {
+                            flatEntries.add(group);
+                            flatEntries.addAll(items);
+                          }
+                        }
+                        return ListView.builder(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AeroSpace.lg,
+                            vertical: AeroSpace.xs,
+                          ),
+                          itemCount: flatEntries.length,
+                          itemBuilder: (context, index) {
+                            final entry = flatEntries[index];
+                            if (entry is HistoryDateGroup) {
+                              return SectionHeader(title: entry.title);
+                            }
+                            final item = entry as DownloadItem;
+                            return DownloadItemCard(
+                              key: ValueKey(item.id),
+                              item: item,
+                              isHistory: true,
+                              showCheckbox: showCheckboxes,
+                              isSelected: _selectedIds.contains(item.id),
+                              onSelectChanged: (checked) {
+                                setState(() {
+                                  if (checked == true) {
+                                    _selectedIds.add(item.id);
+                                  } else {
+                                    _selectedIds.remove(item.id);
+                                  }
+                                });
+                              },
+                              onDelete: () =>
+                                  _handleDeleteSingle(context, item),
+                              onRetry:
+                                  (item.status == DownloadStatus.failed ||
+                                      item.status == DownloadStatus.cancelled)
+                                  ? () {
+                                      if (PlatformUtils.isMobile) {
+                                        context
+                                            .read<MobileDownloadProvider>()
+                                            .retryDownload(item.id);
+                                      } else {
+                                        context
+                                            .read<DownloadProvider>()
+                                            .retryDownload(item.id);
                                       }
-                                    : null,
-                              ),
-                          ],
-                      ],
+                                    }
+                                  : null,
+                            );
+                          },
+                        );
+                      },
                     ),
             ),
           ],
@@ -1029,7 +1048,7 @@ class _OemBatteryGuidanceBannerState extends State<_OemBatteryGuidanceBanner> {
           IconButton(
             icon: const Icon(Symbols.close_rounded, size: 16),
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
             tooltip: 'Dismiss',
             onPressed: () => setState(() => _dismissed = true),
           ),
@@ -1228,22 +1247,16 @@ class MobileDownloadItem extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      AnimatedSwitcher(
-                        duration: appMotionDuration(context, AppMotion.short),
-                        child: Text(
-                          isPaused
-                              ? (item.statusText ?? 'Paused')
-                              : item.status == DownloadStatus.merging
-                              ? (item.statusText ?? 'Merging...')
-                              : (item.speed > 0
-                                    ? '${item.formattedSpeed}${item.eta > 0 ? ' • ETA ${item.formattedEta}' : ''}'
-                                    : (item.statusText ?? 'Processing...')),
-                          key: ValueKey(
-                            isPaused
-                                ? 'paused-${item.statusText}'
-                                : '${item.speed}-${item.eta}-${item.statusText}',
-                          ),
-                          style: TextStyle(
+                      Text(
+                        isPaused
+                            ? (item.statusText ?? 'Paused')
+                            : item.status == DownloadStatus.merging
+                            ? (item.statusText ?? 'Merging...')
+                            : (item.speed > 0
+                                  ? '${item.formattedSpeed}${item.eta > 0 ? ' • ETA ${item.formattedEta}' : ''}'
+                                  : (item.statusText ?? 'Processing...')),
+                        style: AeroText.tabularFigures(
+                          TextStyle(
                             color: isPaused
                                 ? aero.warning
                                 : aero.onSurfaceMuted,

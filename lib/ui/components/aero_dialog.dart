@@ -1,6 +1,7 @@
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
 import '../../core/theme/tokens/radius.dart';
 import '../../core/theme/tokens/spacing.dart';
@@ -75,14 +76,11 @@ class AeroDialog extends StatelessWidget {
     if (actions != null && actions!.isNotEmpty) {
       actionsRow = Padding(
         padding: const EdgeInsets.only(top: AeroSpace.lg),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            for (int i = 0; i < actions!.length; i++) ...[
-              if (i > 0) const SizedBox(width: AeroSpace.sm),
-              actions![i],
-            ],
-          ],
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: AeroSpace.sm,
+          runSpacing: AeroSpace.sm,
+          children: actions!,
         ),
       );
     }
@@ -180,14 +178,16 @@ class AeroSheet extends StatelessWidget {
           children: [
             if (showDragHandle) _buildDragHandle(colors),
             if (header != null) header,
-            Padding(
-              padding:
-                  padding ??
-                  const EdgeInsets.symmetric(
-                    horizontal: AeroSpace.xxl,
-                    vertical: AeroSpace.sm,
-                  ),
-              child: child,
+            Flexible(
+              child: SingleChildScrollView(
+                padding:
+                    padding ??
+                    const EdgeInsets.symmetric(
+                      horizontal: AeroSpace.xxl,
+                      vertical: AeroSpace.sm,
+                    ),
+                child: child,
+              ),
             ),
           ],
         ),
@@ -210,18 +210,41 @@ class AeroSheet extends StatelessWidget {
   }
 }
 
-/// Shows a standard [AeroDialog] centered on screen.
+/// Shows a standard [AeroDialog] centered on screen with a smooth fade + scale
+/// transition that respects reduced-motion and animation settings.
 Future<T?> showAeroDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   Color? barrierColor,
 }) {
-  return showDialog<T>(
+  final duration = readAppMotionDuration(context, AppMotion.medium);
+  return showGeneralDialog<T>(
     context: context,
     barrierDismissible: barrierDismissible,
+    barrierLabel: barrierDismissible
+        ? MaterialLocalizations.of(context).modalBarrierDismissLabel
+        : null,
     barrierColor: barrierColor ?? Colors.black.withValues(alpha: 0.54),
-    builder: builder,
+    transitionDuration: duration,
+    pageBuilder: (dialogContext, _, __) => builder(dialogContext),
+    transitionBuilder: (dialogContext, animation, secondaryAnimation, child) {
+      if (duration == Duration.zero) return child;
+      // CurveTween does not allocate a [CurvedAnimation], which would leak a
+      // listener on every frame this builder runs.
+      final curved = CurveTween(
+        curve: animation.status == AnimationStatus.reverse
+            ? AppMotion.accelerate
+            : AppMotion.decelerate,
+      ).animate(animation);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.98, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
   );
 }
 

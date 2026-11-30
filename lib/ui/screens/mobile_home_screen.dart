@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
 import '../../core/theme/tokens/radius.dart';
 import '../../core/theme/tokens/spacing.dart';
@@ -43,6 +44,7 @@ class _MobileHomeScreenState extends State<MobileHomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _videoProvider = context.read<VideoProvider>();
       _videoProvider!.addListener(_onVideoProviderChange);
     });
@@ -251,6 +253,12 @@ class _MobileHomeScreenState extends State<MobileHomeScreen> {
                             // Composer (UrlComposer): 56dp, radius xl, H27 privacy rule strictly preserved
                             UrlComposer(
                               controller: _urlController,
+                              onChanged: (_) {
+                                final vp = context.read<VideoProvider>();
+                                if (vp.hasError && !vp.hasVideo && !vp.isLoading) {
+                                  vp.clear();
+                                }
+                              },
                               onFetch: _handleFetch,
                               onCancel: () =>
                                   context.read<VideoProvider>().cancelFetch(),
@@ -461,9 +469,7 @@ class _TopBarAvatar extends StatelessWidget {
                       ),
                     )
                   : Icon(
-                      isLoggedIn
-                          ? Symbols.person_rounded
-                          : Symbols.person_rounded,
+                      Symbols.person_rounded,
                       size: 18,
                       color: isLoggedIn
                           ? colors.primary
@@ -679,21 +685,30 @@ class MobileInitializationOverlay extends StatelessWidget {
                   color: theme.colorScheme.primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(2),
                 ),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  width: 100,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        theme.colorScheme.primary,
-                        theme.colorScheme.primary.withValues(alpha: 0.5),
-                      ],
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: AnimatedContainer(
+                    duration: appMotionDuration(
+                      context,
+                      const Duration(milliseconds: 220),
                     ),
-                    borderRadius: BorderRadius.circular(2),
+                    curve: Curves.easeOutCubic,
+                    width: 100,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          theme.colorScheme.primary,
+                          theme.colorScheme.primary.withValues(alpha: 0.5),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
                 ),
-              ).animate().fadeIn(duration: 220.ms, curve: Curves.easeOutQuart),
+              ).animate().fadeIn(
+                duration: appMotionDuration(context, 220.ms),
+                curve: Curves.easeOutQuart,
+              ),
             ],
           ),
         ),

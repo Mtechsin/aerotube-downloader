@@ -55,6 +55,8 @@ class AeroProgress extends StatefulWidget {
 class _AeroProgressState extends State<AeroProgress>
     with SingleTickerProviderStateMixin {
   late final AnimationController _shimmerController;
+  bool _wantsShimmer = false;
+  bool _shimmerSyncScheduled = false;
 
   @override
   void initState() {
@@ -65,12 +67,22 @@ class _AeroProgressState extends State<AeroProgress>
     );
   }
 
-  @override
-  void didUpdateWidget(covariant AeroProgress oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.value != null && _shimmerController.isAnimating) {
-      _shimmerController.stop();
-    }
+  /// Controller listeners must not fire during build. Starting or stopping
+  /// the shimmer is deferred to the next frame.
+  void _requestShimmer(bool run) {
+    if (_wantsShimmer == run && _shimmerController.isAnimating == run) return;
+    _wantsShimmer = run;
+    if (_shimmerSyncScheduled) return;
+    _shimmerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _shimmerSyncScheduled = false;
+      if (!mounted) return;
+      if (_wantsShimmer) {
+        if (!_shimmerController.isAnimating) _shimmerController.repeat();
+      } else if (_shimmerController.isAnimating) {
+        _shimmerController.stop();
+      }
+    });
   }
 
   @override
@@ -85,16 +97,10 @@ class _AeroProgressState extends State<AeroProgress>
     final primaryColor = widget.color ?? colors.primary;
     final trackColor = widget.backgroundColor ?? colors.surface3;
     final glow = widget.glowColor ?? colors.primaryGlow;
-    final radius = widget.borderRadius ?? AeroRadius.fullBorderRadius;
-
     final isIndeterminate = widget.value == null;
     final motionEnabled =
         appMotionDuration(context, AppMotion.short) != Duration.zero;
-    if (isIndeterminate && motionEnabled) {
-      if (!_shimmerController.isAnimating) _shimmerController.repeat();
-    } else {
-      _shimmerController.stop();
-    }
+    _requestShimmer(isIndeterminate && motionEnabled);
 
     final semanticValueString =
         widget.semanticsValue ??
@@ -105,12 +111,9 @@ class _AeroProgressState extends State<AeroProgress>
       value: semanticValueString,
       child: SizedBox(
         height: widget.height,
-        child: ClipRRect(
-          borderRadius: radius,
-          child: isIndeterminate
-              ? _buildIndeterminateTrack(trackColor, primaryColor, glow)
-              : _buildDeterminateTrack(context, trackColor, primaryColor, glow),
-        ),
+        child: isIndeterminate
+            ? _buildIndeterminateTrack(trackColor, primaryColor, glow)
+            : _buildDeterminateTrack(context, trackColor, primaryColor, glow),
       ),
     );
   }
@@ -168,7 +171,7 @@ class _AeroProgressState extends State<AeroProgress>
 
     return RepaintBoundary(
       child: TweenAnimationBuilder<double>(
-        tween: Tween<double>(begin: 0.0, end: targetValue),
+        tween: Tween<double>(end: targetValue),
         duration: motionDuration,
         curve: AppMotion.emphasized,
         builder: (context, animatedValue, child) {

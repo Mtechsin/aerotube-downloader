@@ -82,7 +82,7 @@ class PlaylistProvider extends ChangeNotifier {
 
   Future<void> fetchPlaylist(String url) async {
     if (url.isEmpty) return;
-    if (_isLoading) _fetchGen++;
+    final replacePrevious = _isLoading;
     final myGen = ++_fetchGen;
 
     _isLoading = true;
@@ -93,6 +93,13 @@ class PlaylistProvider extends ChangeNotifier {
     _loadingStatus = 'Initializing...';
     notifyListeners();
     _lastStatus = DateTime.now();
+
+    if (replacePrevious) {
+      try {
+        await _ytdlpService.cancelFetch();
+      } catch (_) {}
+      if (myGen != _fetchGen || _isDisposed) return;
+    }
 
     try {
       final future = _ytdlpService.getPlaylistInfo(
@@ -115,9 +122,11 @@ class PlaylistProvider extends ChangeNotifier {
           ),
         );
       } on TimeoutException {
-        try {
-          await _ytdlpService.cancelFetch();
-        } catch (_) {}
+        if (myGen == _fetchGen) {
+          try {
+            await _ytdlpService.cancelFetch();
+          } catch (_) {}
+        }
         rethrow;
       }
       if (myGen != _fetchGen) return;
@@ -195,6 +204,15 @@ class PlaylistProvider extends ChangeNotifier {
 
   /// Release all playlist data from memory
   void clear() {
+    _fetchGen++;
+    _isLoading = false;
+    unawaited(
+      Future<void>.microtask(() async {
+        try {
+          await _ytdlpService.cancelFetch();
+        } catch (_) {}
+      }),
+    );
     _playlist = null;
     _selectedIds.clear();
     _error = null;
@@ -216,8 +234,9 @@ class PlaylistProvider extends ChangeNotifier {
 
   Future<void> downloadSelected(
     DownloadProvider downloadProvider,
-    String outputPath,
-  ) async {
+    String outputPath, {
+    Map<String, String>? itemQualityOverrides,
+  }) async {
     if (_playlist == null || _selectedIds.isEmpty) return;
 
     final videosToDownload = _playlist!.videos
@@ -225,18 +244,47 @@ class PlaylistProvider extends ChangeNotifier {
         .toList();
     if (videosToDownload.isEmpty) return;
 
-    // PF10 fix: single Hive write + single notify via batched API.
-    final videoInfos = videosToDownload
-        .map(_createMinimalVideoInfo)
-        .toList(growable: false);
+    if (itemQualityOverrides == null || itemQualityOverrides.isEmpty) {
+      // PF10 fix: single Hive write + single notify via batched API.
+      final videoInfos = videosToDownload
+          .map(_createMinimalVideoInfo)
+          .toList(growable: false);
 
-    await downloadProvider.startDownloadsBatch(
-      videos: videoInfos,
-      outputPath: outputPath,
-      mode: _audioOnly ? DownloadMode.audioOnly : DownloadMode.videoWithAudio,
-      targetHeight: _parseTargetHeight(_selectedFormatId),
-      audioQuality: _audioQuality.ytdlpValue,
-    );
+      await downloadProvider.startDownloadsBatch(
+        videos: videoInfos,
+        outputPath: outputPath,
+        mode: _audioOnly ? DownloadMode.audioOnly : DownloadMode.videoWithAudio,
+        targetHeight: _parseTargetHeight(_selectedFormatId),
+        audioQuality: _audioQuality.ytdlpValue,
+      );
+      return;
+    }
+
+    // Group videos by their effective quality override so each group still
+    // benefits from batched Hive writes.
+    final groups = <String, List<PlaylistVideoItem>>{};
+    for (final v in videosToDownload) {
+      final effective = itemQualityOverrides[v.id] ?? _selectedFormatId;
+      groups.putIfAbsent(effective, () => []).add(v);
+    }
+
+    for (final entry in groups.entries) {
+      final qualityKey = entry.key;
+      final isAudioOverride = qualityKey == 'audio';
+      final useAudioOnly = _audioOnly || isAudioOverride;
+      final videoInfos = entry.value
+          .map(_createMinimalVideoInfo)
+          .toList(growable: false);
+      await downloadProvider.startDownloadsBatch(
+        videos: videoInfos,
+        outputPath: outputPath,
+        mode: useAudioOnly
+            ? DownloadMode.audioOnly
+            : DownloadMode.videoWithAudio,
+        targetHeight: useAudioOnly ? null : _parseTargetHeight(qualityKey),
+        audioQuality: _audioQuality.ytdlpValue,
+      );
+    }
   }
 
   VideoInfo _createMinimalVideoInfo(PlaylistVideoItem item) {

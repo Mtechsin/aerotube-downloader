@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
+import '../../core/theme/app_motion.dart';
 import '../../providers/platform_settings_provider.dart';
 import '../../providers/video_provider.dart';
 import '../../core/utils/error_helper.dart';
@@ -125,10 +126,12 @@ class _MobileUrlInputCardState extends State<MobileUrlInputCard> {
       (p) => p.cookieStatus,
     );
 
-    final animDuration = enableAnimations
+    final animDuration =
+        enableAnimations && !MediaQuery.disableAnimationsOf(context)
         ? const Duration(milliseconds: 300)
         : Duration.zero;
-    final shortAnimDuration = enableAnimations
+    final shortAnimDuration =
+        enableAnimations && !MediaQuery.disableAnimationsOf(context)
         ? const Duration(milliseconds: 200)
         : Duration.zero;
 
@@ -194,7 +197,6 @@ class _MobileUrlInputCardState extends State<MobileUrlInputCard> {
                         ),
                         isDense: true,
                       ),
-                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) {
                         if (widget.controller.text.isNotEmpty) {
                           widget.onFetch();
@@ -299,7 +301,7 @@ class _MobileUrlInputCardState extends State<MobileUrlInputCard> {
               .slideY(
                 begin: -0.15,
                 end: 0,
-                curve: Curves.linear,
+                curve: AppMotion.decelerate,
                 duration: animDuration,
               ),
 
@@ -424,7 +426,7 @@ class _MobileUrlInputCardState extends State<MobileUrlInputCard> {
               .slideY(
                 begin: -0.2,
                 end: 0,
-                curve: Curves.linear,
+                curve: AppMotion.decelerate,
                 duration: animDuration,
               ),
 
@@ -505,7 +507,12 @@ class _MobileUrlInputCardState extends State<MobileUrlInputCard> {
           ),
         )
         .animate()
-        .fadeIn(duration: animDuration)
-        .slideY(begin: -0.1, end: 0, duration: animDuration);
+        .fadeIn(duration: animDuration, curve: AppMotion.decelerate)
+        .slideY(
+          begin: -0.1,
+          end: 0,
+          duration: animDuration,
+          curve: AppMotion.decelerate,
+        );
   }
 }

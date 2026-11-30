@@ -86,6 +86,16 @@ class FileActionService {
         return false;
       }
     } else if (PlatformUtils.isWindows) {
+      const blockedExtensions = {
+        '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.js', '.lnk', '.scr', '.pif', '.hta',
+      };
+      final ext = filePath.contains('.')
+          ? '.${filePath.split('.').last.toLowerCase()}'
+          : '';
+      if (blockedExtensions.contains(ext) || filePath.startsWith('-')) {
+        _lastError = 'Opening executable or script files is blocked for safety.';
+        return false;
+      }
       try {
         // M24: avoid `cmd /c start` (injection-prone with untrusted paths).
         // explorer.exe opens the file with the default association.
@@ -171,8 +181,8 @@ class FileActionService {
       }
     } else if (PlatformUtils.isWindows) {
       try {
-        final res = await Process.run('explorer.exe', ['/select,', filePath]);
-        return res.exitCode == 0;
+        final res = await Process.run('explorer.exe', ['/select,$filePath']);
+        return res.exitCode == 0 || res.exitCode == 1;
       } catch (e, st) {
         _logger.error('Windows shareFile explorer select error: $e', component: 'FileActionService', error: e, stackTrace: st);
         _lastError = 'Error revealing file in explorer.';

@@ -75,6 +75,9 @@ class UpdateProvider extends ChangeNotifier {
   /// Check for updates. Pass [force] = true for manual checks so the
   /// cache/throttle is bypassed and GitHub is always queried.
   Future<bool> checkForUpdates({String? currentVersion, bool force = false}) async {
+    if (_status == UpdateStatus.checking || _status == UpdateStatus.downloading) {
+      return false;
+    }
     try {
       _status = UpdateStatus.checking;
       _errorMessage = null;
@@ -120,7 +123,7 @@ class UpdateProvider extends ChangeNotifier {
 
   /// Download the update
   Future<bool> downloadUpdate() async {
-    if (_updateInfo == null) return false;
+    if (_updateInfo == null || _status == UpdateStatus.downloading) return false;
 
     try {
       _status = UpdateStatus.downloading;
@@ -143,6 +146,13 @@ class UpdateProvider extends ChangeNotifier {
         },
         isCancelled: () => _cancelDownload,
       );
+
+      if (_cancelDownload) {
+        _status = UpdateStatus.available;
+        _downloadProgress = 0.0;
+        notifyListeners();
+        return false;
+      }
 
       _downloadedFilePath = filePath;
       _status = UpdateStatus.readyToInstall;
@@ -232,7 +242,9 @@ class UpdateProvider extends ChangeNotifier {
       }
       return granted;
     } catch (_) {
-      await _updateService.openInstallSettings();
+      try {
+        await _updateService.openInstallSettings();
+      } catch (_) {}
       return false;
     }
   }

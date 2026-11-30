@@ -27,6 +27,44 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
   String? _errorMessage;
   String? _mobileError;
 
+  static bool _isYouTubeHost(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'youtube.com' || host.endsWith('.youtube.com');
+  }
+
+  static bool _isAllowedLoginNavigation(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    if (uri.scheme == 'about' && uri.path == 'blank') return true;
+    if (uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    const allowedExact = {
+      'youtube.com',
+      'google.com',
+      'gstatic.com',
+      'googleusercontent.com',
+      'ggpht.com',
+    };
+    return allowedExact.any(
+      (domain) => host == domain || host.endsWith('.$domain'),
+    );
+  }
+
+  static bool _isValidProfileImageUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'ggpht.com' ||
+        host.endsWith('.ggpht.com') ||
+        host == 'googleusercontent.com' ||
+        host.endsWith('.googleusercontent.com');
+  }
+
+  static String _sanitizeCookieField(String value) =>
+      value.replaceAll(RegExp(r'[\r\n\t]'), '');
+
   @override
   void initState() {
     super.initState();
@@ -44,9 +82,15 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
       await _windowsController!.setNavigationDelegate(
         WinNavigationDelegate(
           onPageStarted: (url) {
-            if (url.contains('youtube.com')) {
+            if (_isYouTubeHost(url)) {
               _extractProfilePicture();
             }
+          },
+          onNavigationRequest: (request) {
+            if (_isAllowedLoginNavigation(request.url)) {
+              return NavigationDecision.navigate;
+            }
+            return NavigationDecision.prevent;
           },
         ),
       );
@@ -128,11 +172,12 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
         })();
       ''');
 
-      if (result.toString().startsWith('http')) {
+      final rawAvatar = result.toString();
+      if (_isValidProfileImageUrl(rawAvatar)) {
         if (mounted) {
           final provider = context.read<PlatformSettingsProvider>();
-          if (provider.youtubeProfileImageUrl != result.toString()) {
-            provider.setYoutubeProfileImageUrl(result.toString());
+          if (provider.youtubeProfileImageUrl != rawAvatar) {
+            provider.setYoutubeProfileImageUrl(rawAvatar);
           }
         }
       }
@@ -186,8 +231,12 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
       for (final cookie in allCookies) {
         if (cookie.name.isEmpty || cookie.value.isEmpty) continue;
 
-        final domain = cookie.domain ?? '.youtube.com';
-        final path = cookie.path ?? '/';
+        final rawDomain = _sanitizeCookieField(cookie.domain ?? '.youtube.com');
+        final domain = rawDomain.startsWith('.') ? rawDomain : '.$rawDomain';
+        final path = _sanitizeCookieField(cookie.path ?? '/');
+        final name = _sanitizeCookieField(cookie.name);
+        final value = _sanitizeCookieField(cookie.value);
+        if (name.isEmpty || value.isEmpty) continue;
         final secure = (cookie.isSecure ?? false) ? 'TRUE' : 'FALSE';
         final expiry = cookie.expiresDate;
         int expirySeconds = 0;
@@ -197,7 +246,7 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
         final expiryStr = expirySeconds.toString();
 
         cookieLines.add(
-          '${domain.startsWith('.') ? '' : '.'}$domain\tTRUE\t$path\t$secure\t$expiryStr\t${cookie.name}\t${cookie.value}',
+          '$domain\tTRUE\t$path\t$secure\t$expiryStr\t$name\t$value',
         );
       }
 
@@ -281,7 +330,7 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
       ''',
       );
 
-      if (result != null && result is String && result.startsWith('http')) {
+      if (result != null && result is String && _isValidProfileImageUrl(result)) {
         if (mounted) {
           final provider = context.read<PlatformSettingsProvider>();
           if (provider.youtubeProfileImageUrl != result) {
@@ -427,7 +476,7 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
                   useWideViewPort: true,
                   loadWithOverviewMode: true,
                   safeBrowsingEnabled: true,
-                  mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+                  mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
                   thirdPartyCookiesEnabled: true,
                   allowsInlineMediaPlayback: true,
                   mediaPlaybackRequiresUserGesture: false,
@@ -459,8 +508,15 @@ class _YoutubeLoginScreenState extends State<YoutubeLoginScreen> {
                 onWebViewCreated: (controller) {
                   _mobileWebViewController = controller;
                 },
+                shouldOverrideUrlLoading: (controller, navigationAction) async {
+                  final target = navigationAction.request.url?.toString() ?? '';
+                  if (_isAllowedLoginNavigation(target)) {
+                    return NavigationActionPolicy.ALLOW;
+                  }
+                  return NavigationActionPolicy.CANCEL;
+                },
                 onLoadStop: (controller, url) async {
-                  if (url != null && url.toString().contains('youtube.com')) {
+                  if (url != null && _isYouTubeHost(url.toString())) {
                     _extractMobileProfilePicture();
                   }
                 },

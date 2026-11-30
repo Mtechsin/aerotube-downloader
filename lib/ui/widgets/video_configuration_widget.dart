@@ -57,94 +57,110 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
       return const SizedBox.shrink();
     }
 
+    final Widget content;
     if (videoProvider.isLoading) {
-      return _buildLoadingState(aero, videoProvider);
-    }
+      content = KeyedSubtree(
+        key: const ValueKey('vcfg-loading'),
+        child: _buildLoadingState(aero, videoProvider),
+      );
+    } else if (videoProvider.hasError) {
+      content = KeyedSubtree(
+        key: const ValueKey('vcfg-error'),
+        child: _buildErrorState(context, aero, videoProvider),
+      );
+    } else {
+      final video = videoProvider.videoInfo;
+      if (video == null) return const SizedBox.shrink();
 
-    if (videoProvider.hasError) {
-      return _buildErrorState(context, aero, videoProvider);
-    }
-
-    final video = videoProvider.videoInfo;
-    if (video == null) return const SizedBox.shrink();
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isCompact = constraints.maxWidth < 900;
-        return AeroCard(
-          borderRadius: AeroRadius.lgBorderRadius,
-          backgroundColor: aero.surface1,
-          borderColor: aero.outline,
-          padding: EdgeInsets.zero,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: isCompact
-                    ? Column(
-                        children: [
-                          Expanded(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.all(AeroSpace.xl),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 520,
-                                      ),
-                                      child: _buildVideoSummary(
-                                        context,
-                                        aero,
-                                        videoProvider,
-                                        video,
+      content = LayoutBuilder(
+        key: ValueKey('vcfg-ready-${video.id}'),
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 900;
+          return AeroCard(
+            borderRadius: AeroRadius.lgBorderRadius,
+            backgroundColor: aero.surface1,
+            borderColor: aero.outline,
+            padding: EdgeInsets.zero,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: isCompact
+                      ? Column(
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(AeroSpace.xl),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 520,
+                                        ),
+                                        child: _buildVideoSummary(
+                                          context,
+                                          aero,
+                                          videoProvider,
+                                          video,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(height: AeroSpace.xl),
-                                  Divider(height: 1, color: aero.outline),
-                                  const SizedBox(height: AeroSpace.xl),
-                                  _buildConfigurationOptions(
-                                    context,
-                                    aero,
-                                    videoProvider,
-                                  ),
-                                ],
+                                    const SizedBox(height: AeroSpace.xl),
+                                    Divider(height: 1, color: aero.outline),
+                                    const SizedBox(height: AeroSpace.xl),
+                                    _buildConfigurationOptions(
+                                      context,
+                                      aero,
+                                      videoProvider,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          _buildBottomActionBar(context, aero, videoProvider),
-                        ],
-                      )
-                    : Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            flex: 40,
-                            child: _buildLeftPane(
-                              context,
-                              aero,
-                              videoProvider,
-                              video,
+                            _buildBottomActionBar(context, aero, videoProvider),
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 40,
+                              child: _buildLeftPane(
+                                context,
+                                aero,
+                                videoProvider,
+                                video,
+                              ),
                             ),
-                          ),
-                          Container(width: 1, color: aero.outline),
-                          Expanded(
-                            flex: 60,
-                            child: _buildRightPane(
-                              context,
-                              aero,
-                              videoProvider,
+                            Container(width: 1, color: aero.outline),
+                            Expanded(
+                              flex: 60,
+                              child: _buildRightPane(
+                                context,
+                                aero,
+                                videoProvider,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-              ),
-            ],
-          ),
-        );
-      },
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    }
+
+    final switchDur = appMotionDuration(context, AppMotion.medium);
+    if (switchDur == Duration.zero) return content;
+    return AnimatedSwitcher(
+      duration: switchDur,
+      switchInCurve: AppMotion.decelerate,
+      switchOutCurve: AppMotion.accelerate,
+      layoutBuilder: aeroFillSwitcherLayout,
+      child: content,
     );
   }
 
@@ -421,7 +437,7 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SectionHeader(
-          title: 'QUALITY (RESOLUTION)',
+          title: 'Resolution',
           margin: EdgeInsets.only(top: 0, bottom: AeroSpace.md),
         ),
 
@@ -471,7 +487,7 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
         // Codec Variants list
         VideoCodecVariantsSection(
           provider: provider,
-          title: 'CODEC & CONTAINER',
+          title: 'Format & codec',
           headerMargin: const EdgeInsets.only(top: 0, bottom: AeroSpace.md),
           headerSpacing: AeroSpace.md,
           exactFpsLabel: true,
@@ -504,7 +520,12 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
     AeroColors aero,
     VideoProvider provider,
   ) {
-    final settingsProvider = context.watch<PlatformSettingsProvider>();
+    final defaultSubtitleLanguage = context.select<PlatformSettingsProvider, String>(
+      (p) => p.defaultSubtitleLanguage,
+    );
+    final sponsorBlockEnabled = context.select<PlatformSettingsProvider, bool>(
+      (p) => p.sponsorBlockEnabled,
+    );
     final video = provider.videoInfo;
 
     return AeroCard(
@@ -554,66 +575,67 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
           ),
 
           // Collapsible rows
-          if (_optionsExpanded) ...[
-            Divider(height: 1, color: aero.outline),
+          AnimatedCrossFade(
+            duration: appMotionDuration(context, AppMotion.medium),
+            sizeCurve: AppMotion.emphasized,
+            firstCurve: AppMotion.accelerate,
+            secondCurve: AppMotion.decelerate,
+            crossFadeState: _optionsExpanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox.shrink(),
+            secondChild: Column(
+              children: [
+                Divider(height: 1, color: aero.outline),
 
-            // Container row
-            SettingsRow(
-              icon: Symbols.folder_zip_rounded,
-              title: 'Container Format',
-              subtitle: provider.audioOnly
-                  ? 'MP3 / M4A / Opus based on stream'
-                  : (provider.selectedVideoFormat?.extension ?? 'mp4')
-                        .toUpperCase(),
-              trailing: Text(
-                provider.audioOnly
-                    ? (provider.selectedAudioMergeStream?.extension ?? 'audio')
-                          .toUpperCase()
-                    : (provider.selectedVideoFormat?.extension ?? 'mp4')
-                          .toUpperCase(),
-                style: AeroText.caption.copyWith(
-                  color: aero.primary,
-                  fontWeight: FontWeight.w700,
+                // Container row
+                SettingsRow(
+                  icon: Symbols.folder_zip_rounded,
+                  title: 'Container Format',
+                  subtitle: provider.audioOnly
+                      ? 'MP3 / M4A / Opus based on stream'
+                      : (provider.selectedVideoFormat?.extension ?? 'mp4')
+                            .toUpperCase(),
+                  trailing: Text(
+                    provider.audioOnly
+                        ? (provider.selectedAudioMergeStream?.extension ??
+                                  'audio')
+                              .toUpperCase()
+                        : (provider.selectedVideoFormat?.extension ?? 'mp4')
+                              .toUpperCase(),
+                    style: AeroText.caption.copyWith(
+                      color: aero.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            Divider(height: 1, color: aero.outline),
+                Divider(height: 1, color: aero.outline),
 
-            // Subtitles row
-            if (video != null)
-              SubtitleConfigurationSection(
-                provider: provider,
-                video: video,
-                preferredLanguage: settingsProvider.defaultSubtitleLanguage,
-                selectedCountSuffix: 'language(s) selected',
-              ),
+                // Subtitles row
+                if (video != null)
+                  SubtitleConfigurationSection(
+                    provider: provider,
+                    video: video,
+                    preferredLanguage: defaultSubtitleLanguage,
+                    selectedCountSuffix: 'language(s) selected',
+                  ),
 
-            // SponsorBlock row
-            SettingsRow(
-              icon: Symbols.shield_rounded,
-              title: 'SponsorBlock',
-              subtitle: 'Skip sponsors, intros and outros automatically',
-              trailing: Switch(
-                value: settingsProvider.sponsorBlockEnabled,
-                onChanged: (v) => settingsProvider.setSponsorBlockEnabled(v),
-                activeThumbColor: aero.primary,
-              ),
+                // SponsorBlock row
+                SettingsRow(
+                  icon: Symbols.shield_rounded,
+                  title: 'SponsorBlock',
+                  subtitle: 'Skip sponsors, intros and outros automatically',
+                  trailing: Switch(
+                    value: sponsorBlockEnabled,
+                    onChanged: (v) => context
+                        .read<PlatformSettingsProvider>()
+                        .setSponsorBlockEnabled(v),
+                    activeThumbColor: aero.primary,
+                  ),
+                ),
+              ],
             ),
-            Divider(height: 1, color: aero.outline),
-
-            // Trim row
-            SettingsRow(
-              icon: Symbols.content_cut_rounded,
-              title: 'Video Range (Trim)',
-              subtitle:
-                  'Full length (0:00 - ${video?.formattedDuration ?? ""})',
-              trailing: Icon(
-                Symbols.chevron_right_rounded,
-                size: 20,
-                color: aero.onSurfaceMuted,
-              ),
-            ),
-          ],
+          ),
         ],
       ),
     );
@@ -629,29 +651,6 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
     VideoProvider provider,
   ) {
     final video = provider.videoInfo;
-    final downloadProvider = context.watch<DownloadProvider>();
-    final activeDownloads = downloadProvider.activeDownloads;
-
-    final activeItem = activeDownloads.where((item) {
-      if (video == null) return false;
-      return item.id == video.id ||
-          item.id.startsWith('${video.id}_') ||
-          item.url == video.url;
-    }).firstOrNull;
-
-    final bool isPreparing =
-        activeItem != null &&
-        (activeItem.status == DownloadStatus.queued ||
-            activeItem.status == DownloadStatus.pending);
-
-    final bool isDownloading =
-        activeItem != null &&
-        (activeItem.status == DownloadStatus.downloadingVideo ||
-            activeItem.status == DownloadStatus.downloadingAudio ||
-            activeItem.status == DownloadStatus.merging);
-
-    final double progress = activeItem?.progress ?? 0.0;
-
     final estSize = provider.totalEstimatedDownloadSize;
     final qualityLabel = provider.audioOnly
         ? provider.selectedAudioQuality.label
@@ -662,7 +661,39 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
         ? '${(estSize / 1024 / 1024).toStringAsFixed(1)} MB estimated'
         : 'Size calculated from selected format';
 
-    return Container(
+    return Selector<
+      DownloadProvider,
+      ({String id, DownloadStatus status, double progress})?
+    >(
+      selector: (_, dp) {
+        if (video == null) return null;
+        final activeItem = dp.activeDownloads.where((item) {
+          return item.id == video.id ||
+              item.id.startsWith('${video.id}_') ||
+              item.url == video.url;
+        }).firstOrNull;
+        if (activeItem == null) return null;
+        return (
+          id: activeItem.id,
+          status: activeItem.status,
+          progress: activeItem.progress,
+        );
+      },
+      builder: (context, activeItem, _) {
+        final bool isPreparing =
+            activeItem != null &&
+            (activeItem.status == DownloadStatus.queued ||
+                activeItem.status == DownloadStatus.pending);
+
+        final bool isDownloading =
+            activeItem != null &&
+            (activeItem.status == DownloadStatus.downloadingVideo ||
+                activeItem.status == DownloadStatus.downloadingAudio ||
+                activeItem.status == DownloadStatus.merging);
+
+        final double progress = activeItem?.progress ?? 0.0;
+
+        return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AeroSpace.xxl,
         vertical: AeroSpace.lg,
@@ -793,6 +824,8 @@ class _VideoConfigurationWidgetState extends State<VideoConfigurationWidget> {
           ),
         ],
       ),
+    );
+      },
     );
   }
 

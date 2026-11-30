@@ -82,3 +82,23 @@ Duration readAppMotionDuration(BuildContext context, Duration base) {
 bool appMotionEnabled(BuildContext context) {
   return appMotionDuration(context, AppMotion.fast) > Duration.zero;
 }
+
+/// Keeps incoming and outgoing pages in one full-size slot.
+///
+/// [AnimatedSwitcher]'s default layout sizes to the current child and centers
+/// it, so full-screen swaps jump vertically and shorter pages float in the
+/// middle of the viewport.
+Widget aeroFillSwitcherLayout(
+  Widget? currentChild,
+  List<Widget> previousChildren,
+) {
+  return Stack(
+    alignment: Alignment.topCenter,
+    fit: StackFit.expand,
+    clipBehavior: Clip.hardEdge,
+    children: <Widget>[
+      ...previousChildren,
+      if (currentChild != null) currentChild,
+    ],
+  );
+}

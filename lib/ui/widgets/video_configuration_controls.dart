@@ -92,7 +92,7 @@ class VideoCodecVariantsSection extends StatelessWidget {
   const VideoCodecVariantsSection({
     super.key,
     required this.provider,
-    this.title = 'CODEC VARIANTS',
+    this.title = 'Format & codec',
     this.headerMargin,
     this.headerSpacing = AeroSpace.sm,
     this.exactFpsLabel = false,
@@ -203,7 +203,7 @@ class AudioMergeTrackSelector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionHeader(title: 'AUDIO TRACK TO MERGE', margin: headerMargin),
+        SectionHeader(title: 'Audio track', margin: headerMargin),
         SizedBox(height: headerSpacing),
         Container(
           padding: containerPadding,
@@ -269,7 +269,7 @@ class AudioQualityConfigurationSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionHeader(title: 'AUDIO QUALITY TIER'),
+        const SectionHeader(title: 'Audio quality'),
         SizedBox(height: headerSpacing),
         if (horizontalScrollTiers)
           SingleChildScrollView(
@@ -305,7 +305,7 @@ class AudioQualityConfigurationSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionHeader(title: 'AUDIO STREAMS'),
+        const SectionHeader(title: 'Audio streams'),
         SizedBox(height: headerSpacing),
         Wrap(
           spacing: AeroSpace.sm,

@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_motion.dart';
+import '../../core/theme/tokens/colors.dart';
+import '../../core/theme/tokens/radius.dart';
+import '../../core/theme/tokens/typography.dart';
 import '../../providers/download_provider.dart';
 import '../../providers/tool_update_provider.dart';
 import '../../services/core/logging_service.dart';
@@ -17,11 +20,12 @@ class FloatingProgressOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mq = MediaQuery.of(context);
+    final padding = MediaQuery.paddingOf(context);
+    final size = MediaQuery.sizeOf(context);
     // Keep toasts clear of the page title / app chrome: sit below a safe top
     // inset, hug the right edge, and never span the full window width.
-    final topInset = mq.padding.top + 64;
-    final maxLogWidth = (mq.size.width * 0.42).clamp(280.0, 440.0);
+    final topInset = padding.top + 64;
+    final maxLogWidth = (size.width * 0.42).clamp(280.0, 440.0);
 
     return Stack(
       children: [
@@ -39,7 +43,7 @@ class FloatingProgressOverlay extends StatelessWidget {
 
         // Tool update progress (bottom-left, shows during updates)
         Positioned(
-          bottom: PlatformUtils.isMobile ? mq.padding.bottom + 72 : 20,
+          bottom: PlatformUtils.isMobile ? padding.bottom + 72 : 20,
           left: 16,
           right: PlatformUtils.isMobile ? 16 : null,
           child: _ToolUpdateProgressWidget(),
@@ -74,77 +78,94 @@ class _UserLogsWidget extends StatelessWidget {
   }
 
   Widget _buildLogCard(BuildContext context, UserLogEntry log) {
-    final theme = Theme.of(context);
+    final colors = context.aero;
 
-    Color backgroundColor;
+    Color accentColor;
     IconData icon;
 
     if (log.isError) {
-      backgroundColor = theme.colorScheme.error.withValues(alpha: 0.9);
+      accentColor = colors.danger;
       icon = Symbols.error_rounded;
     } else if (log.isWarning) {
-      backgroundColor = Colors.orange.withValues(alpha: 0.9);
+      accentColor = colors.warning;
       icon = Symbols.warning_rounded;
     } else {
-      backgroundColor = theme.colorScheme.primary.withValues(alpha: 0.9);
+      accentColor = colors.info;
       icon = Symbols.info_rounded;
     }
 
-    return Padding(
+    final slideDur = appMotionDuration(context, AppMotion.medium);
+    final fadeDur = appMotionDuration(context, AppMotion.short);
+
+    final card = Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child:
-          Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: maxWidth,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: backgroundColor,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.2),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(icon, color: Colors.white, size: 20),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          log.message,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      GestureDetector(
-                        onTap: () => LoggingService().dismissUserLog(log.id),
-                        child: const Icon(
-                          Symbols.close_rounded,
-                          color: Colors.white70,
-                          size: 18,
-                        ),
-                      ),
-                    ],
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: maxWidth,
+          padding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: colors.surface2,
+            borderRadius: AeroRadius.mdBorderRadius,
+            border: Border.all(color: colors.outlineStrong, width: 1.0),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.25),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Icon(icon, color: accentColor, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  log.message,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: AeroText.bodySm.copyWith(
+                    color: colors.onSurface,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-              )
-              .animate()
-              .slideX(begin: 1, end: 0, duration: 180.ms, curve: AppMotion.decelerate)
-              .fadeIn(duration: 140.ms),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                onPressed: () => LoggingService().dismissUserLog(log.id),
+                tooltip: 'Dismiss',
+                icon: Icon(
+                  Symbols.close_rounded,
+                  color: colors.onSurfaceMuted,
+                  size: 18,
+                ),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
+
+    if (slideDur == Duration.zero) {
+      return KeyedSubtree(key: ValueKey('log-${log.id}'), child: card);
+    }
+
+    return card
+        .animate(key: ValueKey('log-${log.id}'))
+        .slideX(
+          begin: 0.25,
+          end: 0,
+          duration: slideDur,
+          curve: AppMotion.decelerate,
+        )
+        .fadeIn(duration: fadeDur);
   }
 }
 
@@ -279,56 +300,60 @@ class _MobileDownloadCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return RepaintBoundary(
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: 280,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surface.withValues(alpha: 0.95),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.2),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.15),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Header — static, does not rebuild on progress ticks
-                  _DownloadHeader(activeCount: activeCount),
-                  const SizedBox(height: 12),
-                  // Rows — each isolates its own progress slice
-                  _MobileDownloadRow(index: 0),
-                  _MobileDownloadRow(index: 1),
-                  _MobileDownloadRow(index: 2),
-                  if (activeCount > 3)
-                    Text(
-                      '+${activeCount - 3} more',
-                      style: TextStyle(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.5,
-                        ),
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                ],
-              ),
+    final slideDur = appMotionDuration(context, AppMotion.medium);
+    final fadeDur = appMotionDuration(context, AppMotion.short);
+    final card = RepaintBoundary(
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 280,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: theme.colorScheme.primary.withValues(alpha: 0.2),
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.15),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
-        )
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header — static, does not rebuild on progress ticks
+              _DownloadHeader(activeCount: activeCount),
+              const SizedBox(height: 12),
+              // Rows — each isolates its own progress slice
+              _MobileDownloadRow(index: 0),
+              _MobileDownloadRow(index: 1),
+              _MobileDownloadRow(index: 2),
+              if (activeCount > 3)
+                Text(
+                  '+${activeCount - 3} more',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurface.withValues(
+                      alpha: 0.5,
+                    ),
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (slideDur == Duration.zero) return card;
+    return card
         .animate()
-        .slideY(begin: 1, end: 0, duration: 180.ms, curve: AppMotion.decelerate)
-        .fadeIn(duration: 140.ms);
+        .slideY(begin: 1, end: 0, duration: slideDur, curve: AppMotion.decelerate)
+        .fadeIn(duration: fadeDur);
   }
 }
 
@@ -339,54 +364,58 @@ class _DesktopDownloadCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return RepaintBoundary(
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: 280,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surface.withValues(alpha: 0.95),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.2),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.15),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _DownloadHeader(activeCount: activeCount),
-                  const SizedBox(height: 12),
-                  _DesktopDownloadRow(index: 0),
-                  _DesktopDownloadRow(index: 1),
-                  _DesktopDownloadRow(index: 2),
-                  if (activeCount > 3)
-                    Text(
-                      '+${activeCount - 3} more',
-                      style: TextStyle(
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.5,
-                        ),
-                        fontSize: 11,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                ],
-              ),
+    final slideDur = appMotionDuration(context, AppMotion.medium);
+    final fadeDur = appMotionDuration(context, AppMotion.short);
+    final card = RepaintBoundary(
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 280,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: theme.colorScheme.primary.withValues(alpha: 0.2),
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.15),
+                blurRadius: 20,
+                offset: const Offset(0, 8),
+              ),
+            ],
           ),
-        )
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _DownloadHeader(activeCount: activeCount),
+              const SizedBox(height: 12),
+              _DesktopDownloadRow(index: 0),
+              _DesktopDownloadRow(index: 1),
+              _DesktopDownloadRow(index: 2),
+              if (activeCount > 3)
+                Text(
+                  '+${activeCount - 3} more',
+                  style: TextStyle(
+                    color: theme.colorScheme.onSurface.withValues(
+                      alpha: 0.5,
+                    ),
+                    fontSize: 11,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (slideDur == Duration.zero) return card;
+    return card
         .animate()
-        .slideY(begin: 1, end: 0, duration: 180.ms, curve: AppMotion.decelerate)
-        .fadeIn(duration: 140.ms);
+        .slideY(begin: 1, end: 0, duration: slideDur, curve: AppMotion.decelerate)
+        .fadeIn(duration: fadeDur);
   }
 }
 
@@ -446,9 +475,7 @@ class _MobileDownloadRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                snap.title.length > 30
-                    ? '${snap.title.substring(0, 30)}...'
-                    : snap.title,
+                snap.title,
                 style: TextStyle(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.8),
                   fontSize: 12,
@@ -518,9 +545,7 @@ class _DesktopDownloadRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                snap.title.length > 30
-                    ? '${snap.title.substring(0, 30)}...'
-                    : snap.title,
+                snap.title,
                 style: TextStyle(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.8),
                   fontSize: 12,
@@ -611,78 +636,89 @@ class _ToolUpdateProgressWidget extends StatelessWidget {
           );
         }
 
-        return RepaintBoundary(
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: 240,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surface.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: theme.colorScheme.secondary.withValues(alpha: 0.2),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.15),
-                        blurRadius: 20,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
+        final slideDur = appMotionDuration(context, AppMotion.medium);
+        final fadeDur = appMotionDuration(context, AppMotion.short);
+        final card = RepaintBoundary(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: 240,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface.withValues(alpha: 0.95),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: theme.colorScheme.secondary.withValues(alpha: 0.2),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.15),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Header — static, does not rebuild on progress ticks
+                  Row(
                     children: [
-                      // Header — static, does not rebuild on progress ticks
-                      Row(
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                theme.colorScheme.secondary,
-                              ),
+                      RepaintBoundary(
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              theme.colorScheme.secondary,
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              'Updating ${snap.toolName}...',
-                              style: TextStyle(
-                                color: theme.colorScheme.onSurface,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      if (snap.statusMessage != null)
-                        Text(
-                          snap.statusMessage!,
-                          style: TextStyle(
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.7,
-                            ),
-                            fontSize: 11,
                           ),
                         ),
-                      const SizedBox(height: 8),
-                      // PF8: progress bar isolated — only this subtree rebuilds per tick
-                      _ToolProgressSection(),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Updating ${snap.toolName}...',
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurface,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  if (snap.statusMessage != null)
+                    Text(
+                      snap.statusMessage!,
+                      style: TextStyle(
+                        color: theme.colorScheme.onSurface.withValues(
+                          alpha: 0.7,
+                        ),
+                        fontSize: 11,
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  // PF8: progress bar isolated — only this subtree rebuilds per tick
+                  _ToolProgressSection(),
+                ],
               ),
-            )
+            ),
+          ),
+        );
+        if (slideDur == Duration.zero) return card;
+        return card
             .animate()
-            .slideY(begin: 1, end: 0, duration: 400.ms, curve: Curves.linear)
-            .fadeIn(duration: 300.ms);
+            .slideY(
+              begin: 1,
+              end: 0,
+              duration: slideDur,
+              curve: AppMotion.decelerate,
+            )
+            .fadeIn(duration: fadeDur);
       },
     );
   }

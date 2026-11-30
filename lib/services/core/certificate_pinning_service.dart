@@ -153,6 +153,13 @@ class CertificatePinningService {
   Map<String, List<String>> get pinnedCertificates =>
       Map.unmodifiable(_pinnedCertificates);
 
+  bool hasPinsForHost(String host) =>
+      _pinnedCertificates[host]?.isNotEmpty ?? false;
+
+  @visibleForTesting
+  static Uint8List? extractSubjectPublicKeyInfoForTest(Uint8List der) =>
+      _extractSubjectPublicKeyInfo(der);
+
   /// Debug-only helper that connects to [host] (bypassing the pin set),
   /// extracts the server certificate's SPKI, and logs the SHA-256 fingerprint
   /// you should paste into [_pinnedCertificates].
@@ -220,7 +227,8 @@ class CertificatePinningService {
         field = fields.read(); // serialNumber
       }
       // Skip: serialNumber, signatureAlgorithm, issuer, validity, subject.
-      for (var i = 0; i < 5; i++) {
+      // (`field` already consumed serialNumber above, so skip 4 more fields.)
+      for (var i = 0; i < 4; i++) {
         fields.read();
       }
       // Next element is the SubjectPublicKeyInfo SEQUENCE.

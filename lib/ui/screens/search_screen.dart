@@ -51,6 +51,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   List<String> _recentSearches = [];
+  bool _isNavigatingToResult = false;
 
   @override
   void initState() {
@@ -116,16 +117,24 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  void _openConfig(SearchVideoResult video) {
+  Future<void> _openConfig(SearchVideoResult video) async {
+    if (_isNavigatingToResult) return;
     context.read<VideoProvider>().fetchVideoInfo(
           video.videoUrl,
           previewHint: video,
         );
     if (PlatformUtils.isMobile) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (context) => const MobileResultScreen()),
-      );
+      _isNavigatingToResult = true;
+      try {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const MobileResultScreen()),
+        );
+      } finally {
+        if (mounted) {
+          _isNavigatingToResult = false;
+        }
+      }
     } else {
       context.read<NavigationProvider>().switchToHome();
     }
@@ -248,7 +257,10 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
 
-    return SafeArea(child: content);
+    return ColoredBox(
+      color: context.aero.bg,
+      child: SafeArea(child: content),
+    );
   }
 
   Widget _buildHeader(BuildContext context, SearchProvider provider) {
@@ -449,7 +461,7 @@ class _SearchScreenState extends State<SearchScreen> {
             SliverGrid(
               gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: 380,
-                mainAxisExtent: 310,
+                mainAxisExtent: 336,
                 crossAxisSpacing: AeroSpace.lg,
                 mainAxisSpacing: AeroSpace.lg,
               ),

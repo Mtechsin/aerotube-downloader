@@ -129,10 +129,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   void _nextPage() {
     if (_currentPage < _pages.length - 1) {
-      _pageController.nextPage(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.linear,
-      );
+      final dur = readAppMotionDuration(context, AppMotion.long);
+      if (dur == Duration.zero) {
+        _pageController.jumpToPage(_currentPage + 1);
+      } else {
+        _pageController.nextPage(
+          duration: dur,
+          curve: AppMotion.emphasized,
+        );
+      }
     } else {
       _finish();
     }
@@ -169,13 +174,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.aero;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
+      value: SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.light,
-        systemNavigationBarColor: Colors.black,
-        systemNavigationBarIconBrightness: Brightness.light,
+        statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: colors.bg,
+        systemNavigationBarIconBrightness: isDark
+            ? Brightness.light
+            : Brightness.dark,
       ),
       child: Scaffold(
         backgroundColor: colors.bg,
@@ -229,7 +237,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   );
                   return AnimatedContainer(
                     duration: duration,
-                    curve: Curves.linear,
+                    curve: AppMotion.emphasized,
                     margin: const EdgeInsets.symmetric(horizontal: 4),
                     width: isActive ? 24 : 8,
                     height: 8,
@@ -266,11 +274,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _buildPage(_OnboardingPageData page, AeroColors colors) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: AeroSpace.xxl),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AeroSpace.xxl,
+          vertical: AeroSpace.lg,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: (constraints.maxHeight - AeroSpace.lg * 2).clamp(
+              0.0,
+              double.infinity,
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
           // Large icon in violet glow circle
           Container(
             width: 96,
@@ -335,6 +354,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ],
         ],
+          ),
+        ),
       ),
     );
   }

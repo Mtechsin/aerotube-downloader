@@ -103,9 +103,10 @@ class CookieServiceAndroid extends CookieService {
       }
       onStatus?.call('Opening YouTube login page...');
 
-      // Generate PKCE code verifier and challenge
+      // Generate PKCE code verifier, challenge, and CSRF state
       final codeVerifier = _generateCodeVerifier();
       final codeChallenge = _generateCodeChallenge(codeVerifier);
+      final state = _generateCodeVerifier();
 
       // Persist the verifier so _exchangeCodeForTokens can retrieve it
       await _secureStorage.write(key: _codeVerifierKey, value: codeVerifier);
@@ -125,6 +126,7 @@ class CookieServiceAndroid extends CookieService {
           'prompt': 'consent',
           'code_challenge': codeChallenge,
           'code_challenge_method': 'S256',
+          'state': state,
         },
       );
 
@@ -137,8 +139,13 @@ class CookieServiceAndroid extends CookieService {
         options: const FlutterWebAuth2Options(preferEphemeral: false),
       );
 
-      // Extract authorization code from callback URL
+      // Extract authorization code and verify state from callback URL
       final uri = Uri.parse(result);
+      final returnedState = uri.queryParameters['state'];
+      if (returnedState == null || returnedState != state) {
+        await _secureStorage.delete(key: _codeVerifierKey);
+        throw CookieAndroidException('Invalid OAuth state parameter');
+      }
       final code = uri.queryParameters['code'];
 
       if (code == null) {
@@ -216,8 +223,13 @@ class CookieServiceAndroid extends CookieService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode != 200) {
+        String? errorCode;
+        try {
+          final parsed = json.decode(response.body) as Map<String, dynamic>;
+          errorCode = parsed['error']?.toString();
+        } catch (_) {}
         _logger.error(
-          'Token exchange failed: ${response.statusCode} ${response.body}',
+          'Token exchange failed: HTTP ${response.statusCode}${errorCode != null ? ' ($errorCode)' : ''}',
           component: 'CookieServiceAndroid',
         );
         return null;
@@ -328,8 +340,13 @@ class CookieServiceAndroid extends CookieService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode != 200) {
+        String? errorCode;
+        try {
+          final parsed = json.decode(response.body) as Map<String, dynamic>;
+          errorCode = parsed['error']?.toString();
+        } catch (_) {}
         _logger.error(
-          'Token refresh failed: ${response.statusCode} ${response.body}',
+          'Token refresh failed: HTTP ${response.statusCode}${errorCode != null ? ' ($errorCode)' : ''}',
           component: 'CookieServiceAndroid',
         );
         return null;

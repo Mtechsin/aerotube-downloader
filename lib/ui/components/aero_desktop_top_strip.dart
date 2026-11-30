@@ -2,6 +2,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/theme/app_motion.dart';
 import '../../core/theme/tokens/colors.dart';
 import '../../core/theme/tokens/typography.dart';
 import '../../providers/navigation_provider.dart';
@@ -34,8 +35,8 @@ class AeroDesktopTopStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.aero;
-    final sp = context.watch<PlatformSettingsProvider>();
     final nav = context.read<NavigationProvider>();
+    final titleFadeDuration = appMotionDuration(context, AppMotion.fast);
 
     final isNarrow = MediaQuery.sizeOf(context).width < 600;
 
@@ -73,14 +74,24 @@ class AeroDesktopTopStrip extends StatelessWidget {
                   ),
                 ),
                 Flexible(
-                  child: Text(
-                    _getPageTitle(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AeroText.caption.copyWith(
-                      color: colors.onSurface,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
+                  child: AnimatedSwitcher(
+                    duration: titleFadeDuration,
+                    switchInCurve: AppMotion.decelerate,
+                    switchOutCurve: AppMotion.accelerate,
+                    layoutBuilder: (current, _) => Align(
+                      alignment: Alignment.centerLeft,
+                      child: current ?? const SizedBox.shrink(),
+                    ),
+                    child: Text(
+                      _getPageTitle(),
+                      key: ValueKey(currentIndex),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AeroText.caption.copyWith(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ),
@@ -89,7 +100,7 @@ class AeroDesktopTopStrip extends StatelessWidget {
           ),
 
           const SizedBox(width: 12),
-          _buildReadiness(context, sp, nav),
+          _buildReadiness(context, nav),
         ],
       ),
     );
@@ -97,21 +108,37 @@ class AeroDesktopTopStrip extends StatelessWidget {
 
   Widget _buildReadiness(
     BuildContext context,
-    PlatformSettingsProvider settings,
     NavigationProvider navigation,
   ) {
     final colors = context.aero;
-    final checking = !settings.isInitialized || !settings.hasCheckedTools;
-    final missingDownloader = !checking && !settings.isYtdlpAvailable;
-    final missingConverter = !checking && !settings.isFfmpegAvailable;
-    final label = checking
+    final state = context.select<
+        PlatformSettingsProvider,
+        ({
+          bool checking,
+          bool ytdlpOk,
+          bool ffmpegOk,
+          String? ytdlpVersion,
+          String? ffmpegVersion,
+        })>((p) {
+      final checking = !p.isInitialized || !p.hasCheckedTools;
+      return (
+        checking: checking,
+        ytdlpOk: p.isYtdlpAvailable,
+        ffmpegOk: p.isFfmpegAvailable,
+        ytdlpVersion: p.ytdlpVersion,
+        ffmpegVersion: p.ffmpegVersion,
+      );
+    });
+    final missingDownloader = !state.checking && !state.ytdlpOk;
+    final missingConverter = !state.checking && !state.ffmpegOk;
+    final label = state.checking
         ? 'Checking tools'
         : missingDownloader
         ? 'Set up downloader'
         : missingConverter
         ? 'Set up converter'
         : 'Ready';
-    final tone = checking
+    final tone = state.checking
         ? colors.onSurfaceMuted
         : missingDownloader
         ? colors.danger
@@ -119,17 +146,39 @@ class AeroDesktopTopStrip extends StatelessWidget {
         ? colors.warning
         : colors.success;
     return Tooltip(
-      message: checking
+      message: state.checking
           ? 'Checking download tools'
-          : 'Downloader: ${settings.ytdlpVersion ?? "unavailable"}\nConverter: ${settings.ffmpegVersion ?? "unavailable"}',
-      child: TextButton.icon(
-        onPressed: navigation.switchToSettings,
-        icon: Icon(
-          checking ? Symbols.more_horiz_rounded : Symbols.circle_rounded,
-          size: checking ? 16 : 6,
-          color: tone,
+          : 'Downloader: ${state.ytdlpVersion ?? "unavailable"}\nConverter: ${state.ffmpegVersion ?? "unavailable"}',
+      child: Material(
+        color: colors.surface2,
+        shape: StadiumBorder(side: BorderSide(color: colors.outline)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: navigation.switchToSettings,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  state.checking
+                      ? Symbols.more_horiz_rounded
+                      : Symbols.circle_rounded,
+                  size: state.checking ? 14 : 7,
+                  color: tone,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: AeroText.caption.copyWith(
+                    color: tone,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        label: Text(label, style: AeroText.caption.copyWith(color: tone)),
       ),
     );
   }

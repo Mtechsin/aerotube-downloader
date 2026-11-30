@@ -147,7 +147,9 @@ class PlatformSettingsProvider extends ChangeNotifier {
     if (_isYouTubeLoggedIn) {
       return 'Signed in via WebView (Limited)';
     }
-    if (settings.cookieBrowser != null && settings.cookieBrowser != 'none') {
+    if (settings.cookieBrowser != null &&
+        settings.cookieBrowser!.isNotEmpty &&
+        settings.cookieBrowser != 'none') {
       return 'Using ${settings.cookieBrowser![0].toUpperCase()}${settings.cookieBrowser!.substring(1)} browser';
     }
     if (settings.cookiePath != null) {
@@ -160,6 +162,7 @@ class PlatformSettingsProvider extends ChangeNotifier {
       settings.enableCookies &&
       (_isYouTubeLoggedIn ||
           (settings.cookieBrowser != null &&
+              settings.cookieBrowser!.isNotEmpty &&
               settings.cookieBrowser != 'none') ||
           settings.cookiePath != null);
 
@@ -452,6 +455,7 @@ class PlatformSettingsProvider extends ChangeNotifier {
     // Always drop cookie configuration on logout — a stale path after
     // logout would keep sending dead cookies to yt-dlp.
     _ytdlpService.cookiePath = null;
+    _ytdlpService.webViewPath = null;
     _ytdlpService.userAgent = null;
     _ytdlpService.enableCookies = false;
     await _settingsService.setCookiePath(null);
@@ -935,6 +939,20 @@ class PlatformSettingsProvider extends ChangeNotifier {
       return {'platform': 'Not Android'};
     }
     return await _androidStorageService.getStorageInfo();
+  }
+
+  bool _isDisposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_isDisposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    super.dispose();
   }
 
   /// Check if running on mobile

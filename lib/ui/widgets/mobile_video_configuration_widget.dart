@@ -52,79 +52,95 @@ class _MobileVideoConfigurationWidgetState
     final videoProvider = context.watch<VideoProvider>();
     final aero = context.aero;
 
+    final Widget content;
     if (videoProvider.isLoading) {
-      return _buildLoadingState(context, aero, videoProvider);
-    }
+      content = KeyedSubtree(
+        key: const ValueKey('mvcfg-loading'),
+        child: _buildLoadingState(context, aero, videoProvider),
+      );
+    } else if (videoProvider.hasError) {
+      content = KeyedSubtree(
+        key: const ValueKey('mvcfg-error'),
+        child: _buildErrorState(context, aero, videoProvider),
+      );
+    } else {
+      final video = videoProvider.videoInfo;
+      if (video == null || !videoProvider.hasVideo) {
+        return const SizedBox.shrink();
+      }
 
-    if (videoProvider.hasError) {
-      return _buildErrorState(context, aero, videoProvider);
-    }
+      content = Scaffold(
+        key: ValueKey('mvcfg-ready-${video.id}'),
+        backgroundColor: aero.bg,
+        body: Stack(
+          children: [
+            CustomScrollView(
+              slivers: [
+                // 1. Collapsing 16:9 Header with scrim overlay
+                _buildCollapsingHeader(context, aero, videoProvider, video),
 
-    final video = videoProvider.videoInfo;
-    if (video == null || !videoProvider.hasVideo) {
-      return const SizedBox.shrink();
-    }
+                // 2. Configuration Body
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AeroSpace.xl,
+                      AeroSpace.lg,
+                      AeroSpace.xl,
+                      140, // Bottom padding so sticky bar never clips content
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        DownloadModeControls(
+                          isAudio: videoProvider.audioOnly,
+                          onChanged: videoProvider.setAudioOnly,
+                          qualityOptions: videoProvider.audioOnly
+                              ? AudioQualityConfigurationSection(
+                                  provider: videoProvider,
+                                  horizontalScrollTiers: true,
+                                )
+                              : _buildVideoQualitySection(
+                                  context,
+                                  aero,
+                                  videoProvider,
+                                ),
+                        ),
+                        const SizedBox(height: AeroSpace.xl),
 
-    return Scaffold(
-      backgroundColor: aero.bg,
-      body: Stack(
-        children: [
-          CustomScrollView(
-            slivers: [
-              // 1. Collapsing 16:9 Header with scrim overlay
-              _buildCollapsingHeader(context, aero, videoProvider, video),
-
-              // 2. Configuration Body
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AeroSpace.xl,
-                    AeroSpace.lg,
-                    AeroSpace.xl,
-                    140, // Bottom padding so sticky bar never clips content
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      DownloadModeControls(
-                        isAudio: videoProvider.audioOnly,
-                        onChanged: videoProvider.setAudioOnly,
-                        qualityOptions: videoProvider.audioOnly
-                            ? AudioQualityConfigurationSection(
-                                provider: videoProvider,
-                                horizontalScrollTiers: true,
-                              )
-                            : _buildVideoQualitySection(
-                                context,
-                                aero,
-                                videoProvider,
-                              ),
-                      ),
-                      const SizedBox(height: AeroSpace.xl),
-
-                      // Collapsible "More options" accordion
-                      _buildOptionsAccordion(
-                        context,
-                        aero,
-                        videoProvider,
-                        video,
-                      ),
-                    ],
+                        // Collapsible "More options" accordion
+                        _buildOptionsAccordion(
+                          context,
+                          aero,
+                          videoProvider,
+                          video,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
 
-          // Sticky Bottom Action Bar
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: _buildStickyBottomBar(context, aero, videoProvider, video),
-          ),
-        ],
-      ),
+            // Sticky Bottom Action Bar
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _buildStickyBottomBar(context, aero, videoProvider, video),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final switchDur = appMotionDuration(context, AppMotion.medium);
+    if (switchDur == Duration.zero) return content;
+    return AnimatedSwitcher(
+      duration: switchDur,
+      switchInCurve: AppMotion.decelerate,
+      switchOutCurve: AppMotion.accelerate,
+      layoutBuilder: aeroFillSwitcherLayout,
+      child: content,
     );
   }
 
@@ -147,15 +163,18 @@ class _MobileVideoConfigurationWidgetState
       expandedHeight: headerHeight,
       backgroundColor: aero.surface1,
       elevation: 0,
-      leading: Padding(
-        padding: const EdgeInsets.all(8.0),
+      leading: Center(
         child: Container(
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
             color: aero.surface1.withValues(alpha: 0.75),
             shape: BoxShape.circle,
             border: Border.all(color: aero.outline, width: 1.0),
           ),
           child: IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 40, height: 40),
             icon: const Icon(Symbols.arrow_back_rounded, size: 20),
             color: aero.onSurface,
             tooltip: 'Back',
@@ -312,7 +331,7 @@ class _MobileVideoConfigurationWidgetState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionHeader(title: 'QUALITY'),
+        const SectionHeader(title: 'Resolution'),
         const SizedBox(height: AeroSpace.sm),
 
         // Show the full quality ladder without hiding options off-screen.
@@ -404,63 +423,64 @@ class _MobileVideoConfigurationWidgetState
           ),
 
           // Options rows
-          if (_optionsExpanded) ...[
-            Divider(height: 1, color: aero.outline),
+          AnimatedCrossFade(
+            duration: appMotionDuration(context, AppMotion.medium),
+            sizeCurve: AppMotion.emphasized,
+            firstCurve: AppMotion.accelerate,
+            secondCurve: AppMotion.decelerate,
+            crossFadeState: _optionsExpanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox.shrink(),
+            secondChild: Column(
+              children: [
+                Divider(height: 1, color: aero.outline),
 
-            // Container row
-            SettingsRow(
-              icon: Symbols.folder_zip_rounded,
-              title: 'Container',
-              subtitle: provider.audioOnly
-                  ? 'Audio stream default'
-                  : (provider.selectedVideoFormat?.extension ?? 'mp4')
-                        .toUpperCase(),
-              trailing: Text(
-                provider.audioOnly
-                    ? (provider.selectedAudioMergeStream?.extension ?? 'AUDIO')
-                          .toUpperCase()
-                    : (provider.selectedVideoFormat?.extension ?? 'MP4')
-                          .toUpperCase(),
-                style: AeroText.caption.copyWith(
-                  color: aero.primary,
-                  fontWeight: FontWeight.w700,
+                // Container row
+                SettingsRow(
+                  icon: Symbols.folder_zip_rounded,
+                  title: 'Container',
+                  subtitle: provider.audioOnly
+                      ? 'Audio stream default'
+                      : (provider.selectedVideoFormat?.extension ?? 'mp4')
+                            .toUpperCase(),
+                  trailing: Text(
+                    provider.audioOnly
+                        ? (provider.selectedAudioMergeStream?.extension ??
+                                  'AUDIO')
+                              .toUpperCase()
+                        : (provider.selectedVideoFormat?.extension ?? 'MP4')
+                              .toUpperCase(),
+                    style: AeroText.caption.copyWith(
+                      color: aero.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            Divider(height: 1, color: aero.outline),
+                Divider(height: 1, color: aero.outline),
 
-            // Subtitles row
-            SubtitleConfigurationSection(
-              provider: provider,
-              video: video,
-              preferredLanguage: settingsProvider.defaultSubtitleLanguage,
-            ),
+                // Subtitles row
+                SubtitleConfigurationSection(
+                  provider: provider,
+                  video: video,
+                  preferredLanguage: settingsProvider.defaultSubtitleLanguage,
+                ),
 
-            // SponsorBlock row
-            SettingsRow(
-              icon: Symbols.shield_rounded,
-              title: 'SponsorBlock',
-              subtitle: 'Skip sponsored segments automatically',
-              trailing: Switch(
-                value: settingsProvider.sponsorBlockEnabled,
-                onChanged: (v) => settingsProvider.setSponsorBlockEnabled(v),
-                activeThumbColor: aero.primary,
-              ),
+                // SponsorBlock row
+                SettingsRow(
+                  icon: Symbols.shield_rounded,
+                  title: 'SponsorBlock',
+                  subtitle: 'Skip sponsored segments automatically',
+                  trailing: Switch(
+                    value: settingsProvider.sponsorBlockEnabled,
+                    onChanged: (v) =>
+                        settingsProvider.setSponsorBlockEnabled(v),
+                    activeThumbColor: aero.primary,
+                  ),
+                ),
+              ],
             ),
-            Divider(height: 1, color: aero.outline),
-
-            // Trim row
-            SettingsRow(
-              icon: Symbols.content_cut_rounded,
-              title: 'Trim',
-              subtitle: 'Full video (0:00 - ${video.formattedDuration})',
-              trailing: Icon(
-                Symbols.chevron_right_rounded,
-                size: 20,
-                color: aero.onSurfaceMuted,
-              ),
-            ),
-          ],
+          ),
         ],
       ),
     );

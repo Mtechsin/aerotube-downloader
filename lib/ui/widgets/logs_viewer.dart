@@ -7,6 +7,7 @@ import '../../core/theme/tokens/spacing.dart';
 import '../../core/theme/tokens/typography.dart';
 import '../components/aero_button.dart';
 import '../components/aero_dialog.dart';
+import '../components/aero_snack.dart';
 import '../../services/core/logging_service.dart';
 
 /// Developer logs viewer widget
@@ -59,10 +60,9 @@ class LogsViewer extends StatelessWidget {
                     onPressed: () {
                       final text = LoggingService().exportLogs();
                       Clipboard.setData(ClipboardData(text: text));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Logs copied to clipboard'),
-                        ),
+                      AeroSnack.info(
+                        context,
+                        message: 'Logs copied to clipboard',
                       );
                     },
                     tooltip: 'Copy all logs',
@@ -103,8 +103,9 @@ class LogsViewer extends StatelessWidget {
                       if (confirmed != true) return;
                       LoggingService().clearDevLogs();
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Developer logs cleared')),
+                      AeroSnack.success(
+                        context,
+                        message: 'Developer logs cleared',
                       );
                     },
                     tooltip: 'Clear logs',

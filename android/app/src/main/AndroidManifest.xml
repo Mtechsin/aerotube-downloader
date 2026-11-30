@@ -14,7 +14,6 @@
     <!-- For Android 13+ (API 33+) -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <!-- Notification permission (API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -38,6 +37,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="true"
         android:requestLegacyExternalStorage="true"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules">
 
@@ -79,9 +79,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="myapp" android:host="oauth2callback" />
-                <data android:scheme="com.youtube.downloader" android:host="oauth2callback" />
                 <data android:scheme="com.aerotube.youtube_downloader" android:host="oauth2callback" />
+                <data android:scheme="com.aerotube.youtube_downloader" android:path="/oauth2callback" />
             </intent-filter>
 
             <!-- App URL scheme for direct AeroTube links -->

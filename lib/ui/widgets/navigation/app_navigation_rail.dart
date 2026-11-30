@@ -76,9 +76,10 @@ class _AppNavigationRailState extends State<AppNavigationRail>
   ];
 
   late final AnimationController _controller;
-  late final Animation<double> _widthCurve;
-  late final Animation<double> _detailsOpacity;
-  late final Animation<double> _entranceFade;
+  late final CurvedAnimation _widthCurve;
+  late final CurvedAnimation _detailsOpacity;
+  late final CurvedAnimation _entranceFade;
+  late final CurvedAnimation _entranceSlideCurve;
   late final Animation<Offset> _entranceSlide;
 
   bool _initialized = false;
@@ -104,25 +105,26 @@ class _AppNavigationRailState extends State<AppNavigationRail>
       parent: widget.entranceController,
       curve: AppMotion.decelerate,
     );
+    _entranceSlideCurve = CurvedAnimation(
+      parent: widget.entranceController,
+      curve: AppMotion.decelerate,
+    );
     _entranceSlide = Tween<Offset>(
       begin: const Offset(-0.06, 0),
       end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: widget.entranceController,
-        curve: AppMotion.decelerate,
-      ),
-    );
+    ).animate(_entranceSlideCurve);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final settings = context.watch<PlatformSettingsProvider>();
+    final isSidebarExpanded = context.select<PlatformSettingsProvider, bool>(
+      (p) => p.isSidebarExpanded,
+    );
     final wideWindow =
         MediaQuery.sizeOf(context).width >=
         AppNavigationRail.wideWindowBreakpoint;
-    final targetExpanded = settings.isSidebarExpanded && wideWindow;
+    final targetExpanded = isSidebarExpanded && wideWindow;
 
     if (!_initialized) {
       _initialized = true;
@@ -151,6 +153,10 @@ class _AppNavigationRailState extends State<AppNavigationRail>
 
   @override
   void dispose() {
+    _widthCurve.dispose();
+    _detailsOpacity.dispose();
+    _entranceFade.dispose();
+    _entranceSlideCurve.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -235,19 +241,6 @@ class _AppNavigationRailState extends State<AppNavigationRail>
       ],
     );
 
-    final workspaceLabel = Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-      child: Text(
-        'WORKSPACE',
-        style: AeroText.caption.copyWith(
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          color: colors.onSurfaceFaint,
-          letterSpacing: 1.2,
-        ),
-      ),
-    );
-
     final rail = RepaintBoundary(
       child: AnimatedBuilder(
         animation: _widthCurve,
@@ -304,20 +297,7 @@ class _AppNavigationRailState extends State<AppNavigationRail>
                     ),
                   ),
                 ),
-                ClipRect(
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    heightFactor: expansion,
-                    child: SizedBox(
-                      width: AppNavigationRail.expandedWidth,
-                      child: FadeTransition(
-                        opacity: _detailsOpacity,
-                        child: workspaceLabel,
-                      ),
-                    ),
-                  ),
-                ),
-                if (expansion < 1.0) SizedBox(height: 8.0 * (1.0 - expansion)),
+                const SizedBox(height: 8),
                 Expanded(
                   child: ListView.separated(
                     padding: const EdgeInsets.symmetric(
@@ -613,6 +593,7 @@ class _RailRowState extends State<_RailRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.aero;
+    final hoverDuration = appMotionDuration(context, AppMotion.fast);
     return Tooltip(
       message: widget.tooltip,
       waitDuration: const Duration(milliseconds: 400),
@@ -625,7 +606,9 @@ class _RailRowState extends State<_RailRow> {
           child: InkWell(
             borderRadius: AeroRadius.smBorderRadius,
             onTap: widget.onTap,
-            child: Container(
+            child: AnimatedContainer(
+              duration: hoverDuration,
+              curve: AppMotion.emphasized,
               height: widget.height,
               decoration: BoxDecoration(
                 color: widget.selected
@@ -645,21 +628,30 @@ class _RailRowState extends State<_RailRow> {
               child: Stack(
                 alignment: Alignment.centerLeft,
                 children: [
-                  if (widget.selected)
-                    Positioned(
-                      left: 0,
-                      top: 8,
-                      bottom: 8,
-                      child: Container(
-                        width: 3,
-                        decoration: BoxDecoration(
-                          color: colors.primary,
-                          borderRadius: const BorderRadius.horizontal(
-                            right: Radius.circular(3),
+                  Positioned(
+                    left: 0,
+                    top: 8,
+                    bottom: 8,
+                    child: AnimatedOpacity(
+                      opacity: widget.selected ? 1.0 : 0.0,
+                      duration: hoverDuration,
+                      curve: AppMotion.emphasized,
+                      child: AnimatedScale(
+                        scale: widget.selected ? 1.0 : 0.4,
+                        duration: hoverDuration,
+                        curve: AppMotion.emphasized,
+                        child: Container(
+                          width: 3,
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: const BorderRadius.horizontal(
+                              right: Radius.circular(3),
+                            ),
                           ),
                         ),
                       ),
                     ),
+                  ),
                   Padding(
                     padding: EdgeInsets.symmetric(
                       horizontal: 10.5 - widget.expansion,
