@@ -3,21 +3,28 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/video_info.dart';
 import '../models/playlist_info.dart';
-import '../services/ytdlp/ytdlp_service_windows.dart';
-import '../services/ytdlp/ytdlp_service_android.dart';
+import '../models/search_video_result.dart';
 import '../services/ytdlp/ytdlp_tool_service.dart';
+import '../services/core/fast_youtube_metadata_service.dart';
 import '../services/core/logging_service.dart';
+import '../services/core/fetch_priority.dart';
 import '../core/utils/error_helper.dart';
 import '../core/constants/app_constants.dart';
 import '../core/utils/platform_utils.dart';
+import '../core/utils/url_validator.dart';
 
 class VideoProvider extends ChangeNotifier {
-  final dynamic
-  _ytdlpService; // YtdlpService (Windows) or YtdlpServiceAndroid (Android)
+  final YtdlpToolService _ytdlpService;
+  final FastYouTubeMetadataService _fastMetadataService;
+  final bool _ownsFastMetadataService;
 
   VideoInfo? _videoInfo;
   PlaylistInfo? _playlistInfo;
   bool _isLoading = false;
+
+  /// True while [_videoInfo] is an explode-only display preview (empty formats).
+  /// Download stays blocked until yt-dlp returns the real format ladder.
+  bool _isPreviewOnly = false;
   String? _errorMessage;
   String _loadingStatus = '';
   String _currentUrl = '';
@@ -74,21 +81,28 @@ class VideoProvider extends ChangeNotifier {
     }
   }
 
-  VideoProvider(this._ytdlpService) {
-    if (_ytdlpService is! YtdlpToolService &&
-        _ytdlpService is! YtdlpService &&
-        _ytdlpService is! YtdlpServiceAndroid) {
-      throw ArgumentError(
-        'VideoProvider requires YtdlpToolService.',
-      );
-    }
-  }
+  VideoProvider(
+    this._ytdlpService, {
+    FastYouTubeMetadataService? fastMetadataService,
+  }) : _fastMetadataService =
+           fastMetadataService ?? FastYouTubeMetadataService(),
+       _ownsFastMetadataService = fastMetadataService == null;
 
   VideoInfo? get videoInfo => _videoInfo;
   PlaylistInfo? get playlistInfo => _playlistInfo;
   bool get hasVideo => _videoInfo != null;
   bool get hasPlaylist => _playlistInfo != null;
   bool get isLoading => _isLoading;
+
+  /// Display metadata is ready but formats are not — do not enable download yet.
+  bool get isPreviewOnly => _isPreviewOnly;
+
+  /// True when a real format ladder is present and download can proceed.
+  bool get canDownload =>
+      _videoInfo != null &&
+      !_isPreviewOnly &&
+      _videoInfo!.formats.isNotEmpty &&
+      !_isLoading;
   String? get errorMessage => _errorMessage;
   String get loadingStatus => _loadingStatus;
   bool get hasError => _errorMessage != null;
@@ -119,6 +133,7 @@ class VideoProvider extends ChangeNotifier {
     }
     return _selectedAudioMergeStream?.formatId ?? _bestAudioFormatId;
   }
+
   int? get selectedHeight => _selectedResolution?.height;
 
   FormatInfo? get selectedAudioMergeStream => _selectedAudioMergeStream;
@@ -159,7 +174,8 @@ class VideoProvider extends ChangeNotifier {
     final dur = _videoInfo?.duration;
     final videoSize = format.estimatedFilesize(dur) ?? 0;
     if (format.hasAudio) return videoSize;
-    final audioSize = _selectedAudioMergeStream?.estimatedFilesize(dur) ??
+    final audioSize =
+        _selectedAudioMergeStream?.estimatedFilesize(dur) ??
         _videoInfo?.audioOnlyFormats.firstOrNull?.estimatedFilesize(dur) ??
         0;
     return videoSize + audioSize;
@@ -169,30 +185,21 @@ class VideoProvider extends ChangeNotifier {
     final dur = _videoInfo?.duration;
     final total = estimatedTotalSizeForFormat(format);
     if (total == 0) return format.formattedEstimatedFilesize(dur);
-    final isEst = format.isEstimated(dur) ||
+    final isEst =
+        format.isEstimated(dur) ||
         (_selectedAudioMergeStream?.isEstimated(dur) ?? false) ||
         (_videoInfo?.audioOnlyFormats.firstOrNull?.isEstimated(dur) ?? false);
     final str = total < 1024
         ? '$total B'
         : total < 1024 * 1024
-            ? '${(total / 1024).toStringAsFixed(1)} KB'
-            : total < 1024 * 1024 * 1024
-                ? '${(total / (1024 * 1024)).toStringAsFixed(1)} MB'
-                : '${(total / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+        ? '${(total / 1024).toStringAsFixed(1)} KB'
+        : total < 1024 * 1024 * 1024
+        ? '${(total / (1024 * 1024)).toStringAsFixed(1)} MB'
+        : '${(total / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
     return isEst ? '~$str' : str;
   }
 
-  bool _isVpnError(String msg) {
-    final l = msg.toLowerCase();
-    return l.contains('timed out') ||
-        l.contains('timeout') ||
-        l.contains('vpn') ||
-        l.contains('temporary failure in name resolution') ||
-        l.contains('unable to download webpage') ||
-        l.contains('connection timed out') ||
-        l.contains('network is unreachable') ||
-        l.contains('failed host lookup');
-  }
+  bool _isVpnError(String msg) => ErrorHelper.isVpnOrNetworkError(msg);
 
   /// Cancel an in-flight fetch (Windows & Android). Kills yt-dlp process via service.
   Future<void> cancelFetch() async {
@@ -200,15 +207,30 @@ class VideoProvider extends ChangeNotifier {
     _fetchGen++; // invalidate any in-flight future
     _isLoading = false;
     _loadingStatus = '';
+    if (_isPreviewOnly) {
+      _videoInfo = null;
+      _isPreviewOnly = false;
+    }
     _appendFetchLog('Cancelled by user');
+    final cancellation = _cancelServiceFetch();
+    notifyListeners();
+    await cancellation;
+    LoggingService().info(
+      'Video fetch cancelled by user',
+      component: 'VideoProvider',
+    );
+  }
+
+  Future<void> _cancelServiceFetch() async {
     try {
-      // ignore: avoid_dynamic_calls
       await _ytdlpService.cancelFetch();
     } catch (_) {}
-    try {
-      // Also attempt to cancel via service-specific channel if available
-      LoggingService().info('Video fetch cancelled by user', component: 'VideoProvider');
-    } catch (_) {}
+  }
+
+  void _setLoadingStatus(String status) {
+    if (status == _loadingStatus) return;
+    _loadingStatus = status;
+    _appendFetchLog(status);
     notifyListeners();
   }
 
@@ -223,7 +245,7 @@ class VideoProvider extends ChangeNotifier {
   }
 
   /// Seamless auto-update of yt-dlp with live progress reporting.
-  Future<bool> _autoUpdateYtdlp() async {
+  Future<bool> _autoUpdateYtdlp(int generation) async {
     try {
       _loadingStatus = 'Updating yt-dlp to latest version...';
       _appendFetchLog('Auto-updating yt-dlp to latest release...');
@@ -236,17 +258,20 @@ class VideoProvider extends ChangeNotifier {
       final success = await _ytdlpService.downloadAndInstallUpdate(
         downloadUrl,
         onProgress: (p) {
+          if (generation != _fetchGen || _isDisposed) return;
           final percent = (p * 100).clamp(0, 100).toInt();
-          _loadingStatus = 'Updating yt-dlp $percent%...';
+          final status = 'Updating yt-dlp $percent%...';
+          if (status == _loadingStatus) return;
+          _loadingStatus = status;
           notifyListeners();
         },
         onStatus: (status) {
-          _loadingStatus = status;
-          _appendFetchLog(status);
-          notifyListeners();
+          if (generation != _fetchGen || _isDisposed) return;
+          _setLoadingStatus(status);
         },
       );
 
+      if (generation != _fetchGen || _isDisposed) return false;
       if (success) {
         _appendFetchLog('yt-dlp update completed successfully');
         _requiresYtdlpUpdate = false;
@@ -254,6 +279,7 @@ class VideoProvider extends ChangeNotifier {
       }
       return false;
     } catch (e) {
+      if (generation != _fetchGen || _isDisposed) return false;
       _appendFetchLog('Auto-update error: $e');
       LoggingService().warning(
         'VideoProvider autoUpdateYtdlp failed: $e',
@@ -265,28 +291,40 @@ class VideoProvider extends ChangeNotifier {
 
   /// Public method allowing UI to trigger an update and immediately retry the current URL.
   Future<void> updateYtdlpAndRetry() async {
-    if (_currentUrl.isEmpty) return;
+    if (_currentUrl.isEmpty || _isLoading) return;
+    final myGen = ++_fetchGen;
     final url = _currentUrl;
     _isLoading = true;
     _errorMessage = null;
     _loadingStatus = 'Updating yt-dlp...';
     notifyListeners();
 
-    final updated = await _autoUpdateYtdlp();
+    final updated = await _autoUpdateYtdlp(myGen);
+    if (myGen != _fetchGen || _isDisposed) return;
     if (updated) {
       await fetchVideoInfo(url, isRetryAfterUpdate: true);
     } else {
       _isLoading = false;
-      _errorMessage = 'Could not update yt-dlp automatically. Please check your internet connection.';
+      _loadingStatus = '';
+      _errorMessage =
+          'Could not update yt-dlp automatically. Please check your internet connection.';
       notifyListeners();
     }
   }
 
-  Future<void> fetchVideoInfo(String url, {bool isRetryAfterUpdate = false}) async {
-    // Guard: if already loading, cancel previous via generation bump
-    if (_isLoading && !isRetryAfterUpdate) {
+  Future<void> fetchVideoInfo(
+    String url, {
+    bool isRetryAfterUpdate = false,
+    SearchVideoResult? previewHint,
+  }) async {
+    if (_isLoading && _currentUrl == url && !isRetryAfterUpdate) return;
+    final replacePrevious = _isLoading && !isRetryAfterUpdate;
+    if (replacePrevious) {
       _fetchGen++; // cancel previous
-      LoggingService().debug('fetchVideoInfo: cancelling previous fetch (isLoading guard)', component: 'VideoProvider');
+      LoggingService().debug(
+        'fetchVideoInfo: cancelling previous fetch (isLoading guard)',
+        component: 'VideoProvider',
+      );
     }
     final myGen = ++_fetchGen;
     LoggingService().debug(
@@ -303,57 +341,105 @@ class VideoProvider extends ChangeNotifier {
     _subtitlesEnabled = false;
     _embedSubtitles = false;
     _selectedSubtitles.clear();
-    _loadingStatus = 'Initializing...';
+
+    final hasFullCache = _ytdlpService.hasCachedVideoInfo(url);
+    _isPreviewOnly = !hasFullCache && previewHint != null;
+    _videoInfo = _isPreviewOnly ? _previewVideoInfo(previewHint!, url) : null;
+    _loadingStatus = hasFullCache
+        ? 'Loading saved video details…'
+        : _isPreviewOnly
+        ? 'Preparing to check available formats…'
+        : 'Getting video details…';
     if (!isRetryAfterUpdate) {
       _resetFetchLogs();
     }
     _appendFetchLog('Starting fetch request');
     _appendFetchLog('URL accepted');
+    if (previewHint != null && !hasFullCache) {
+      _appendFetchLog(
+        'Reusing search metadata for instant preview (formats pending)',
+      );
+    }
     notifyListeners();
-    _lastStatusNotify = DateTime.now();
+
+    // Preview metadata does not depend on yt-dlp being ready.
+    if (!hasFullCache && previewHint == null && UrlValidator.isYouTubeUrl(url)) {
+      unawaited(_fetchFastPreview(url, myGen));
+    }
 
     // Pre-flight check: ensure yt-dlp is available before attempting fetch
     try {
-      final isAvailable = await _ytdlpService.isAvailable();
+      if (replacePrevious) {
+        await _ytdlpService.cancelFetch();
+        if (myGen != _fetchGen || _isDisposed) return;
+      }
+      final isAvailable = hasFullCache || await _ytdlpService.isAvailable();
+      if (myGen != _fetchGen || _isDisposed) return;
       if (!isAvailable) {
         _loadingStatus = 'Setting up yt-dlp automatically...';
         _appendFetchLog('yt-dlp missing locally. Auto-installing...');
         notifyListeners();
-        final installed = await _autoUpdateYtdlp();
+        final installed = await _autoUpdateYtdlp(myGen);
+        if (myGen != _fetchGen || _isDisposed) return;
         if (!installed) {
-          _errorMessage = 'Could not set up yt-dlp automatically. Please check your internet connection.';
+          _errorMessage =
+              'Could not set up yt-dlp automatically. Please check your internet connection.';
           _requiresYtdlpUpdate = true;
           _isLoading = false;
+          _loadingStatus = '';
+          _videoInfo = null;
+          _isPreviewOnly = false;
           notifyListeners();
           return;
         }
       }
     } catch (_) {}
 
+    if (myGen != _fetchGen || _isDisposed) return;
     try {
+      FetchPriority.beginInteractive();
+      if (!hasFullCache) {
+        _setLoadingStatus('Checking available download formats…');
+      }
       LoggingService().debug(
         'Calling _ytdlpService.getVideoInfo',
         component: 'VideoProvider',
       );
-      // Provider-level timeout guard: 90s overall, VPN-friendly message
+      // Provider-level timeout guard. C3: must be ≥ the Windows service
+      // overall budget (120s) or slow/VPN fetches always fail while yt-dlp
+      // is still retrying. Cancel the service on timeout so no zombie remains.
       final future = _ytdlpService.getVideoInfo(
         url,
         onProgress: (status) {
-          if (myGen != _fetchGen) return; // cancelled
-          _throttledStatusUpdate(status);
+          if (myGen != _fetchGen || _isDisposed) return;
+          _setLoadingStatus(status);
         },
-      ) as Future<VideoInfo>;
-      _videoInfo = await future.timeout(
-        const Duration(seconds: 90),
-        onTimeout: () => throw TimeoutException(
-          'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
-          Duration(seconds: 90),
-        ),
       );
+      late final VideoInfo fetchedInfo;
+      try {
+        fetchedInfo = await future.timeout(
+          const Duration(seconds: 130),
+          onTimeout: () => throw TimeoutException(
+            'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
+            const Duration(seconds: 130),
+          ),
+        );
+      } on TimeoutException {
+        try {
+          if (myGen == _fetchGen) await _ytdlpService.cancelFetch();
+        } catch (_) {}
+        rethrow;
+      }
       if (myGen != _fetchGen) {
-        LoggingService().debug('fetchVideoInfo gen $myGen stale after await, discarding', component: 'VideoProvider');
+        LoggingService().debug(
+          'fetchVideoInfo gen $myGen stale after await, discarding',
+          component: 'VideoProvider',
+        );
         return;
       }
+      _videoInfo = fetchedInfo;
+      _cachedResolutions = null;
+      _isPreviewOnly = false;
       LoggingService().debug(
         'Got video info: ${_videoInfo?.title}',
         component: 'VideoProvider',
@@ -362,9 +448,7 @@ class VideoProvider extends ChangeNotifier {
       _playlistInfo = null;
 
       if (_videoInfo != null) {
-        _loadingStatus = 'Processing formats...';
-        _appendFetchLog('Processing formats...');
-        notifyListeners();
+        _setLoadingStatus('Organizing download formats…');
         _processFormats();
         _appendFetchLog(
           'Found ${_videoInfo!.formats.length} available stream formats',
@@ -372,33 +456,48 @@ class VideoProvider extends ChangeNotifier {
       }
     } catch (e, stackTrace) {
       if (myGen != _fetchGen) {
-        LoggingService().debug('fetchVideoInfo gen $myGen cancelled, ignoring error $e', component: 'VideoProvider');
+        LoggingService().debug(
+          'fetchVideoInfo gen $myGen cancelled, ignoring error $e',
+          component: 'VideoProvider',
+        );
         return;
       }
-      LoggingService().error('Error fetching video info: $e', component: 'VideoProvider', error: e, stackTrace: stackTrace);
+      LoggingService().error(
+        'Error fetching video info: $e',
+        component: 'VideoProvider',
+        error: e,
+        stackTrace: stackTrace,
+      );
       final rawError = e.toString();
       String cleanedError = _cleanErrorMessage(rawError);
       // Enrich timeout/VPN errors with user-friendly hint if not already present
       if (e is TimeoutException || _isVpnError(rawError)) {
-        if (!cleanedError.toLowerCase().contains('vpn')) {
-          cleanedError = 'Fetch timed out - VPN may be slowing connection, try again or disable VPN. ($cleanedError)';
-        }
+        cleanedError = ErrorHelper.enrichVpnTimeoutMessage(cleanedError);
       }
       _technicalError = cleanedError;
       _requiresYtdlpUpdate = _shouldSuggestYtdlpUpdate(cleanedError);
 
       // Self-healing auto-update retry
       if (_requiresYtdlpUpdate && !isRetryAfterUpdate) {
-        _appendFetchLog('Detected outdated extractor. Automatically updating yt-dlp...');
+        _appendFetchLog(
+          'Detected outdated extractor. Automatically updating yt-dlp...',
+        );
         _loadingStatus = 'Updating yt-dlp to latest version...';
         notifyListeners();
 
-        final updateSuccess = await _autoUpdateYtdlp();
-        if (updateSuccess && myGen == _fetchGen) {
-          _appendFetchLog('yt-dlp updated successfully! Retrying video fetch...');
+        final updateSuccess = await _autoUpdateYtdlp(myGen);
+        if (myGen != _fetchGen || _isDisposed) return;
+        if (updateSuccess) {
+          _appendFetchLog(
+            'yt-dlp updated successfully! Retrying video fetch...',
+          );
           _loadingStatus = 'Retrying video fetch...';
           notifyListeners();
-          return fetchVideoInfo(url, isRetryAfterUpdate: true);
+          return fetchVideoInfo(
+            url,
+            isRetryAfterUpdate: true,
+            previewHint: previewHint,
+          );
         }
       }
 
@@ -410,7 +509,9 @@ class VideoProvider extends ChangeNotifier {
       }
       _appendFetchLog('Fetch failed: $cleanedError');
       _videoInfo = null;
+      _isPreviewOnly = false;
     } finally {
+      FetchPriority.endInteractive();
       if (myGen == _fetchGen) {
         _isLoading = false;
         _loadingStatus = '';
@@ -419,18 +520,59 @@ class VideoProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> _fetchFastPreview(String url, int myGen) async {
+    final preview = await _fastMetadataService.fetchPreview(url);
+    if (preview == null ||
+        myGen != _fetchGen ||
+        !_isLoading ||
+        _videoInfo != null ||
+        _isDisposed) {
+      return;
+    }
+    _videoInfo = _previewVideoInfo(preview, url);
+    _isPreviewOnly = true;
+    _appendFetchLog('Loaded video preview');
+    notifyListeners();
+  }
+
+  VideoInfo _previewVideoInfo(SearchVideoResult preview, String url) {
+    return VideoInfo(
+      id: preview.id,
+      title: preview.title,
+      channel: preview.author,
+      channelUrl: '',
+      thumbnailUrl: preview.thumbnailUrl,
+      duration: preview.duration?.inSeconds ?? 0,
+      description: '',
+      viewCount: preview.viewCount ?? 0,
+      uploadDate: preview.uploadDate ?? '',
+      formats: const [],
+      url: url,
+      subtitles: const [],
+    );
+  }
+
   /// The Core Logic: Separate streams, group by resolution, find best bitrate
-  void _processFormats() {
+  void _processFormats({bool probeSizes = true}) {
     if (_videoInfo == null) return;
 
     // Return cached if same video
     if (_cachedResolutions != null && _cachedVideoId == _videoInfo!.id) {
       _availableResolutions = _cachedResolutions!;
+      // M11: apply preferred quality on the cache path too (was hard-coded 1080).
+      final preferredHeight = _heightForQualityLabel(_preferredQuality);
       if (_availableResolutions.isNotEmpty) {
-        _selectedResolution = _availableResolutions.firstWhere(
-          (r) => r.height == 1080,
-          orElse: () => _availableResolutions.first,
-        );
+        if (preferredHeight != null) {
+          _selectedResolution = _availableResolutions.firstWhere(
+            (r) => r.height == preferredHeight,
+            orElse: () => _availableResolutions.first,
+          );
+        } else {
+          _selectedResolution = _availableResolutions.firstWhere(
+            (r) => r.height == 1080,
+            orElse: () => _availableResolutions.first,
+          );
+        }
       }
       // Reset audio state to avoid stale selection from cache — single lookup
       final video = _videoInfo!;
@@ -455,18 +597,11 @@ class VideoProvider extends ChangeNotifier {
 
     // 2. Group Video Streams by Resolution — single lookup per list
     final Map<int, List<FormatInfo>> formatsByRes = {};
-    final videoOnly = video.videoOnlyFormats;
-    if (videoOnly.isNotEmpty) {
-      for (var f in videoOnly) {
-        if (f.height == null) continue;
-        formatsByRes.putIfAbsent(f.height!, () => []).add(f);
-      }
-    } else {
-      final combined = video.combinedFormats;
-      for (var f in combined) {
-        if (f.height == null) continue;
-        formatsByRes.putIfAbsent(f.height!, () => []).add(f);
-      }
+    // Keep progressive and separate streams together. A progressive format
+    // can offer a resolution or container absent from the separate streams.
+    for (final f in video.formats) {
+      if (!f.hasVideo || f.height == null || f.height! <= 0) continue;
+      formatsByRes.putIfAbsent(f.height!, () => []).add(f);
     }
 
     // 3. Create Resolution Options
@@ -496,7 +631,8 @@ class VideoProvider extends ChangeNotifier {
         if (audioIsEstimated) isEstimate = true;
       }
       // If still 0 (e.g. live or missing duration), keep as estimated so UI shows ~ rather than Unknown
-      if (estimatedSize == 0 && (bestFormat.tbr != null || bestFormat.videoBitrate != null)) {
+      if (estimatedSize == 0 &&
+          (bestFormat.tbr != null || bestFormat.videoBitrate != null)) {
         isEstimate = true;
       }
 
@@ -548,7 +684,9 @@ class VideoProvider extends ChangeNotifier {
     }
     // Background: probe HEAD for first videos' real sizes to correct heuristic estimate
     // Fire-and-forget, throttled to 8 formats to avoid hammering
-    unawaited(_probeHeadSizes());
+    if (probeSizes) {
+      unawaited(_probeHeadSizes());
+    }
   }
 
   Future<void> _probeHeadSizes() async {
@@ -560,7 +698,9 @@ class VideoProvider extends ChangeNotifier {
       for (final f in res.formats) {
         if (f.filesize != null) continue; // exact exists
         if (f.filesizeApprox != null) continue; // approx exists (already ~)
-        if (f.url == null || f.url!.isEmpty || !f.url!.startsWith('http')) continue;
+        if (f.url == null || f.url!.isEmpty || !f.url!.startsWith('http')) {
+          continue;
+        }
         if (seen.contains(f.formatId)) continue;
         // Limit to 2 per resolution to be efficient
         final perResCount = toProbe.where((x) => x.height == f.height).length;
@@ -583,32 +723,75 @@ class VideoProvider extends ChangeNotifier {
       toProbe.add(bestAudio);
     }
     if (toProbe.isEmpty) return;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
-      for (final fmt in toProbe) {
-        if (_cachedVideoId != _videoInfo?.id) break;
-        if (fmt.url == null) continue;
+      final probeFutures = toProbe.take(4).map((fmt) async {
+        if (_cachedVideoId != _videoInfo?.id) return null;
+        if (fmt.url == null) return null;
         try {
           final uri = Uri.parse(fmt.url!);
-          final req = await client.openUrl('HEAD', uri).timeout(const Duration(seconds: 4));
+          final req = await client
+              .openUrl('HEAD', uri)
+              .timeout(const Duration(seconds: 3));
           req.headers.set('User-Agent', 'AeroTube/1.0');
-          final resp = await req.close().timeout(const Duration(seconds: 4));
-          final lenStr = resp.headers.value(HttpHeaders.contentLengthHeader) ??
+          final resp = await req.close().timeout(const Duration(seconds: 3));
+          final lenStr =
+              resp.headers.value(HttpHeaders.contentLengthHeader) ??
               resp.headers.value('content-length');
           final len = int.tryParse(lenStr ?? '');
           await resp.drain();
           if (len != null && len > 1024) {
-            _videoInfo!.applyProbedSize(fmt.formatId, len);
-            _cachedResolutions = null;
-            _processFormats();
-            // Keep selection stable if same height
-            notifyListeners();
-            LoggingService().debug('HEAD probed ${fmt.formatId}: $len bytes', component: 'VideoProvider');
+            return MapEntry(fmt.formatId, len);
           }
         } catch (_) {
           // per-format failure ignored
         }
-        await Future.delayed(const Duration(milliseconds: 120));
+        return null;
+      });
+
+      final results = await Future.wait(probeFutures);
+      if (_isDisposed || _cachedVideoId != _videoInfo?.id || _videoInfo == null) {
+        return;
+      }
+
+      bool anyApplied = false;
+      for (final res in results) {
+        if (res != null) {
+          _videoInfo!.applyProbedSize(res.key, res.value);
+          anyApplied = true;
+          LoggingService().debug(
+            'HEAD probed ${res.key}: ${res.value} bytes',
+            component: 'VideoProvider',
+          );
+        }
+      }
+
+      if (anyApplied) {
+        // H11: preserve the user's selection across probe-driven reprocessing.
+        final prevAudioOnly = _audioOnly;
+        final prevHeight = _selectedResolution?.height;
+        final prevAudioId = _selectedAudioMergeStream?.formatId;
+        final prevOverrideId = _selectedVideoFormatOverride?.formatId;
+        _cachedResolutions = null;
+        _processFormats(probeSizes: false);
+        _audioOnly = prevAudioOnly;
+        if (prevHeight != null) {
+          _selectedResolution = _availableResolutions.firstWhere(
+            (r) => r.height == prevHeight,
+            orElse: () => _selectedResolution ?? _availableResolutions.first,
+          );
+        }
+        if (prevAudioId != null) {
+          _selectedAudioMergeStream = _videoInfo?.audioOnlyFormats
+              .where((f) => f.formatId == prevAudioId)
+              .firstOrNull;
+        }
+        if (prevOverrideId != null) {
+          _selectedVideoFormatOverride = _videoInfo?.formats
+              .where((f) => f.formatId == prevOverrideId)
+              .firstOrNull;
+        }
+        notifyListeners();
       }
     } finally {
       client.close(force: true);
@@ -624,14 +807,24 @@ class VideoProvider extends ChangeNotifier {
     return '${height}p';
   }
 
-  Future<void> fetchPlaylistInfo(String url, {bool isRetryAfterUpdate = false}) async {
-    if (_isLoading && !isRetryAfterUpdate) _fetchGen++;
+  Future<void> fetchPlaylistInfo(
+    String url, {
+    bool isRetryAfterUpdate = false,
+  }) async {
+    if (_isLoading && _currentUrl == url && !isRetryAfterUpdate) return;
+    final replacePrevious = _isLoading && !isRetryAfterUpdate;
+    if (replacePrevious) _fetchGen++;
     final myGen = ++_fetchGen;
     _isLoading = true;
     _errorMessage = null;
     _technicalError = null;
     _requiresYtdlpUpdate = false;
     _currentUrl = url;
+    if (_isPreviewOnly) {
+      _videoInfo = null;
+      _isPreviewOnly = false;
+    }
+    _loadingStatus = 'Getting playlist details…';
     if (!isRetryAfterUpdate) {
       _resetFetchLogs();
     }
@@ -644,64 +837,93 @@ class VideoProvider extends ChangeNotifier {
 
     // Pre-flight check: ensure yt-dlp is available before attempting playlist fetch
     try {
+      if (replacePrevious) {
+        await _ytdlpService.cancelFetch();
+        if (myGen != _fetchGen || _isDisposed) return;
+      }
       final isAvailable = await _ytdlpService.isAvailable();
+      if (myGen != _fetchGen || _isDisposed) return;
       if (!isAvailable) {
         _loadingStatus = 'Setting up yt-dlp automatically...';
         _appendFetchLog('yt-dlp missing locally. Auto-installing...');
         notifyListeners();
-        final installed = await _autoUpdateYtdlp();
+        final installed = await _autoUpdateYtdlp(myGen);
+        if (myGen != _fetchGen || _isDisposed) return;
         if (!installed) {
-          _errorMessage = 'Could not set up yt-dlp automatically. Please check your internet connection.';
+          _errorMessage =
+              'Could not set up yt-dlp automatically. Please check your internet connection.';
           _requiresYtdlpUpdate = true;
           _isLoading = false;
+          _loadingStatus = '';
           notifyListeners();
           return;
         }
       }
     } catch (_) {}
 
+    if (myGen != _fetchGen || _isDisposed) return;
     try {
+      FetchPriority.beginInteractive();
       final future = _ytdlpService.getPlaylistInfo(
         url,
         onProgress: (status) {
           if (myGen != _fetchGen) return;
           _throttledStatusUpdate(status);
         },
-      ) as Future<PlaylistInfo>;
-      _playlistInfo = await future.timeout(
-        const Duration(seconds: 90),
-        onTimeout: () => throw TimeoutException(
-          'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
-          Duration(seconds: 90),
-        ),
       );
+      late final PlaylistInfo fetchedPlaylist;
+      try {
+        fetchedPlaylist = await future.timeout(
+          // C3: service allows 6 minutes for large playlists. Provider must not
+          // give up at 90s — that made every large playlist always fail.
+          const Duration(minutes: 7),
+          onTimeout: () => throw TimeoutException(
+            'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
+            const Duration(minutes: 7),
+          ),
+        );
+      } on TimeoutException {
+        try {
+          if (myGen == _fetchGen) await _ytdlpService.cancelFetch();
+        } catch (_) {}
+        rethrow;
+      }
       if (myGen != _fetchGen) return;
+      _playlistInfo = fetchedPlaylist;
       _videoInfo = null;
       _appendFetchLog(
         'Playlist loaded (${_playlistInfo?.videoCount ?? 0} videos)',
       );
     } catch (e, stackTrace) {
       if (myGen != _fetchGen) return;
-      LoggingService().error('Error fetching playlist info: $e', component: 'VideoProvider', error: e, stackTrace: stackTrace);
+      LoggingService().error(
+        'Error fetching playlist info: $e',
+        component: 'VideoProvider',
+        error: e,
+        stackTrace: stackTrace,
+      );
       final rawError = e.toString();
       String cleanedError = _cleanErrorMessage(rawError);
       if (e is TimeoutException || _isVpnError(rawError)) {
-        if (!cleanedError.toLowerCase().contains('vpn')) {
-          cleanedError = 'Fetch timed out - VPN may be slowing connection, try again or disable VPN. ($cleanedError)';
-        }
+        cleanedError = ErrorHelper.enrichVpnTimeoutMessage(cleanedError);
       }
       _technicalError = cleanedError;
       _requiresYtdlpUpdate = _shouldSuggestYtdlpUpdate(cleanedError);
 
       // Self-healing auto-update retry
       if (_requiresYtdlpUpdate && !isRetryAfterUpdate) {
-        _appendFetchLog('Detected outdated extractor. Automatically updating yt-dlp...');
+        _appendFetchLog(
+          'Detected outdated extractor. Automatically updating yt-dlp...',
+        );
         _loadingStatus = 'Updating yt-dlp to latest version...';
         notifyListeners();
 
-        final updateSuccess = await _autoUpdateYtdlp();
-        if (updateSuccess && myGen == _fetchGen) {
-          _appendFetchLog('yt-dlp updated successfully! Retrying playlist fetch...');
+        final updateSuccess = await _autoUpdateYtdlp(myGen);
+        if (myGen != _fetchGen || _isDisposed) return;
+        if (updateSuccess) {
+          _appendFetchLog(
+            'yt-dlp updated successfully! Retrying playlist fetch...',
+          );
           _loadingStatus = 'Retrying playlist fetch...';
           notifyListeners();
           return fetchPlaylistInfo(url, isRetryAfterUpdate: true);
@@ -714,6 +936,7 @@ class VideoProvider extends ChangeNotifier {
       _appendFetchLog('Playlist fetch failed: $cleanedError');
       _playlistInfo = null;
     } finally {
+      FetchPriority.endInteractive();
       if (myGen == _fetchGen) {
         _isLoading = false;
         _loadingStatus = '';
@@ -723,6 +946,11 @@ class VideoProvider extends ChangeNotifier {
   }
 
   void clear() {
+    // H10: bump generation and cancel in-flight fetch so a completing
+    // future cannot repopulate state after the user cleared the screen.
+    _fetchGen++;
+    unawaited(_cancelServiceFetch());
+    _isLoading = false;
     _videoInfo = null;
     _playlistInfo = null;
     _currentUrl = '';
@@ -730,6 +958,7 @@ class VideoProvider extends ChangeNotifier {
     _errorMessage = null;
     _technicalError = null;
     _requiresYtdlpUpdate = false;
+    _isPreviewOnly = false;
     _fetchLogs.clear();
     _subtitlesEnabled = false;
     _embedSubtitles = false;
@@ -770,32 +999,11 @@ class VideoProvider extends ChangeNotifier {
   }
 
   bool _shouldSuggestYtdlpUpdate(String errorMessage) {
-    final lower = errorMessage.toLowerCase();
-    final hintByText =
-        lower.contains('outdated') ||
-        lower.contains('update yt-dlp') ||
-        lower.contains('signature') ||
-        lower.contains('unable to extract') ||
-        lower.contains('decipher') ||
-        lower.contains('extraction failed');
-
-    if (hintByText) return true;
-
-    try {
-      final service = _ytdlpService;
-      if (service is YtdlpService) {
-        return service.isBrokenError(errorMessage);
-      }
-      if (service is YtdlpServiceAndroid) {
-        return service.isBrokenError(errorMessage);
-      }
-    } catch (_) {
-      // no-op: safe fallback to text matching above
-    }
-    return false;
+    return ErrorHelper.isBrokenExtractorError(errorMessage);
   }
 
   void setAudioOnly(bool value) {
+    if (value == _audioOnly) return;
     _audioOnly = value;
     notifyListeners();
   }
@@ -964,6 +1172,9 @@ class VideoProvider extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    if (_ownsFastMetadataService) {
+      _fastMetadataService.dispose();
+    }
     super.dispose();
   }
 }

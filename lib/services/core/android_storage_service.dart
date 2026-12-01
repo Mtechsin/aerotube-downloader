@@ -525,12 +525,20 @@ class AndroidStorageService {
     }
   }
 
+  String _sanitizeFileName(String fileName) {
+    final base = p.basename(fileName.trim());
+    if (base.isEmpty || base == '.' || base == '..') {
+      throw ArgumentError.value(fileName, 'fileName', 'Invalid file name');
+    }
+    return base;
+  }
+
   /// Get video save path
   Future<String> getVideoSavePath({required String fileName}) async {
     final downloadDir = await getDownloadDirectory();
     final videoDir = p.join(downloadDir, 'Videos');
     await _ensureDirectoryExists(videoDir);
-    return p.join(videoDir, fileName);
+    return p.join(videoDir, _sanitizeFileName(fileName));
   }
 
   /// Get video save DIRECTORY (yt-dlp adds filename itself)
@@ -546,7 +554,7 @@ class AndroidStorageService {
     final downloadDir = await getDownloadDirectory();
     final audioDir = p.join(downloadDir, 'Audio');
     await _ensureDirectoryExists(audioDir);
-    return p.join(audioDir, fileName);
+    return p.join(audioDir, _sanitizeFileName(fileName));
   }
 
   /// Get audio save DIRECTORY (yt-dlp adds filename itself)
@@ -560,7 +568,7 @@ class AndroidStorageService {
   /// Get generic save path
   Future<String> getSavePath({required String fileName}) async {
     final downloadDir = await getDownloadDirectory();
-    return p.join(downloadDir, fileName);
+    return p.join(downloadDir, _sanitizeFileName(fileName));
   }
 
   /// Check if storage is accessible

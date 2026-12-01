@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/error_helper.dart';
 import '../../core/utils/platform_utils.dart';
+import '../../core/utils/url_sanitizer.dart';
 import 'logging_service.dart';
 
 /// Snapshot of the environment at report time. Safe to share — paths are
@@ -196,11 +197,13 @@ class BugReportService {
     );
 
     if (errorDetail != null && errorDetail.trim().isNotEmpty) {
+      final sanitizedDetail =
+          _redactPath(UrlSanitizer.sanitize(errorDetail.trim())) ?? '';
       buffer.writeln();
       buffer.writeln('### Error details');
       buffer.writeln();
       buffer.writeln('```');
-      buffer.writeln(_clip(errorDetail.trim(), 2500));
+      buffer.writeln(_clip(sanitizedDetail, 2500));
       buffer.writeln('```');
     }
 

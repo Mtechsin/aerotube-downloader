@@ -2,26 +2,17 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/playlist_info.dart';
 import '../models/video_info.dart';
-import '../services/ytdlp/ytdlp_service_windows.dart';
-import '../services/ytdlp/ytdlp_service_android.dart';
+import '../services/ytdlp/ytdlp_tool_service.dart';
 import '../services/core/logging_service.dart';
 import '../core/utils/error_helper.dart';
 import 'download_provider.dart';
 import '../models/download_mode.dart';
 
 class PlaylistProvider extends ChangeNotifier {
-  final dynamic
-  _ytdlpService; // YtdlpService (Windows) or YtdlpServiceAndroid (Android)
+  final YtdlpToolService _ytdlpService;
 
-  PlaylistProvider({required dynamic ytdlpService})
-    : _ytdlpService = ytdlpService {
-    if (!(_ytdlpService is YtdlpService ||
-        _ytdlpService is YtdlpServiceAndroid)) {
-      throw ArgumentError(
-        'PlaylistProvider requires YtdlpService (Windows) or YtdlpServiceAndroid (Android).',
-      );
-    }
-  }
+  PlaylistProvider({required YtdlpToolService ytdlpService})
+    : _ytdlpService = ytdlpService;
 
   bool _isLoading = false;
   String? _error;
@@ -46,8 +37,13 @@ class PlaylistProvider extends ChangeNotifier {
   String? get currentUrl => _currentUrl;
   Set<String> get selectedIds => _selectedIds;
   int get selectedCount => _selectedIds.length;
-  bool get isAllSelected =>
-      _playlist != null && _selectedIds.length == _playlist!.videos.length;
+  bool get isAllSelected {
+    if (_playlist == null) return false;
+    // M28: playlists can repeat a video; Set dedupes so length comparison
+    // against videos.length never matches. Compare unique ids.
+    final uniqueIds = _playlist!.videos.map((v) => v.id).toSet();
+    return uniqueIds.isNotEmpty && _selectedIds.containsAll(uniqueIds);
+  }
 
   String get selectedFormatId => _selectedFormatId;
   bool get audioOnly => _audioOnly;
@@ -67,10 +63,7 @@ class PlaylistProvider extends ChangeNotifier {
     }
   }
 
-  bool _isVpnError(String m) {
-    final l = m.toLowerCase();
-    return l.contains('timed out') || l.contains('timeout') || l.contains('vpn') || l.contains('unable to download');
-  }
+  bool _isVpnError(String m) => ErrorHelper.isVpnOrNetworkError(m);
 
   /// Cancel in-flight playlist fetch (Windows & Android).
   Future<void> cancelFetch() async {
@@ -79,7 +72,6 @@ class PlaylistProvider extends ChangeNotifier {
     _isLoading = false;
     _loadingStatus = null;
     try {
-      // ignore: avoid_dynamic_calls
       await _ytdlpService.cancelFetch();
     } catch (_) {}
     LoggingService().info('Playlist fetch cancelled by user', component: 'PlaylistProvider');
@@ -90,7 +82,7 @@ class PlaylistProvider extends ChangeNotifier {
 
   Future<void> fetchPlaylist(String url) async {
     if (url.isEmpty) return;
-    if (_isLoading) _fetchGen++;
+    final replacePrevious = _isLoading;
     final myGen = ++_fetchGen;
 
     _isLoading = true;
@@ -102,6 +94,13 @@ class PlaylistProvider extends ChangeNotifier {
     notifyListeners();
     _lastStatus = DateTime.now();
 
+    if (replacePrevious) {
+      try {
+        await _ytdlpService.cancelFetch();
+      } catch (_) {}
+      if (myGen != _fetchGen || _isDisposed) return;
+    }
+
     try {
       final future = _ytdlpService.getPlaylistInfo(
         url,
@@ -109,20 +108,41 @@ class PlaylistProvider extends ChangeNotifier {
           if (myGen != _fetchGen) return;
           _throttledStatus(status);
         },
-      ) as Future<PlaylistInfo>;
-      final info = await future.timeout(
-        const Duration(seconds: 90),
-        onTimeout: () => throw TimeoutException(
-          'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
-          Duration(seconds: 90),
-        ),
       );
+      // C3: service allows 6 minutes for large playlists. Provider must not
+      // give up at 90s — that made every large playlist always fail.
+      // Cancel the service on timeout so yt-dlp is not left as a zombie.
+      final PlaylistInfo info;
+      try {
+        info = await future.timeout(
+          const Duration(minutes: 7),
+          onTimeout: () => throw TimeoutException(
+            'Fetch timed out - VPN may be slowing connection, try again or disable VPN',
+            const Duration(minutes: 7),
+          ),
+        );
+      } on TimeoutException {
+        if (myGen == _fetchGen) {
+          try {
+            await _ytdlpService.cancelFetch();
+          } catch (_) {}
+        }
+        rethrow;
+      }
       if (myGen != _fetchGen) return;
 
       _playlist = info;
       _selectedIds.addAll(info.videos.map((v) => v.id));
     } catch (e, stackTrace) {
       if (myGen != _fetchGen) return;
+      // H29: user cancel is not an error.
+      if (e.toString().contains('Cancelled')) {
+        LoggingService().info(
+          'Playlist fetch cancelled',
+          component: 'PlaylistProvider',
+        );
+        return;
+      }
       LoggingService().error(
         'Playlist fetch failed for $url: $e',
         component: 'PlaylistProvider',
@@ -131,9 +151,7 @@ class PlaylistProvider extends ChangeNotifier {
       );
       var cleaned = ErrorHelper.clean(e.toString());
       if (e is TimeoutException || _isVpnError(cleaned)) {
-        if (!cleaned.toLowerCase().contains('vpn')) {
-          cleaned = 'Fetch timed out - VPN may be slowing connection, try again or disable VPN. ($cleaned)';
-        }
+        cleaned = ErrorHelper.enrichVpnTimeoutMessage(cleaned);
       }
       _error = cleaned;
     } finally {
@@ -186,6 +204,15 @@ class PlaylistProvider extends ChangeNotifier {
 
   /// Release all playlist data from memory
   void clear() {
+    _fetchGen++;
+    _isLoading = false;
+    unawaited(
+      Future<void>.microtask(() async {
+        try {
+          await _ytdlpService.cancelFetch();
+        } catch (_) {}
+      }),
+    );
     _playlist = null;
     _selectedIds.clear();
     _error = null;
@@ -207,8 +234,9 @@ class PlaylistProvider extends ChangeNotifier {
 
   Future<void> downloadSelected(
     DownloadProvider downloadProvider,
-    String outputPath,
-  ) async {
+    String outputPath, {
+    Map<String, String>? itemQualityOverrides,
+  }) async {
     if (_playlist == null || _selectedIds.isEmpty) return;
 
     final videosToDownload = _playlist!.videos
@@ -216,18 +244,47 @@ class PlaylistProvider extends ChangeNotifier {
         .toList();
     if (videosToDownload.isEmpty) return;
 
-    // PF10 fix: single Hive write + single notify via batched API.
-    final videoInfos = videosToDownload
-        .map(_createMinimalVideoInfo)
-        .toList(growable: false);
+    if (itemQualityOverrides == null || itemQualityOverrides.isEmpty) {
+      // PF10 fix: single Hive write + single notify via batched API.
+      final videoInfos = videosToDownload
+          .map(_createMinimalVideoInfo)
+          .toList(growable: false);
 
-    await downloadProvider.startDownloadsBatch(
-      videos: videoInfos,
-      outputPath: outputPath,
-      mode: _audioOnly ? DownloadMode.audioOnly : DownloadMode.videoWithAudio,
-      targetHeight: _parseTargetHeight(_selectedFormatId),
-      audioQuality: _audioQuality.ytdlpValue,
-    );
+      await downloadProvider.startDownloadsBatch(
+        videos: videoInfos,
+        outputPath: outputPath,
+        mode: _audioOnly ? DownloadMode.audioOnly : DownloadMode.videoWithAudio,
+        targetHeight: _parseTargetHeight(_selectedFormatId),
+        audioQuality: _audioQuality.ytdlpValue,
+      );
+      return;
+    }
+
+    // Group videos by their effective quality override so each group still
+    // benefits from batched Hive writes.
+    final groups = <String, List<PlaylistVideoItem>>{};
+    for (final v in videosToDownload) {
+      final effective = itemQualityOverrides[v.id] ?? _selectedFormatId;
+      groups.putIfAbsent(effective, () => []).add(v);
+    }
+
+    for (final entry in groups.entries) {
+      final qualityKey = entry.key;
+      final isAudioOverride = qualityKey == 'audio';
+      final useAudioOnly = _audioOnly || isAudioOverride;
+      final videoInfos = entry.value
+          .map(_createMinimalVideoInfo)
+          .toList(growable: false);
+      await downloadProvider.startDownloadsBatch(
+        videos: videoInfos,
+        outputPath: outputPath,
+        mode: useAudioOnly
+            ? DownloadMode.audioOnly
+            : DownloadMode.videoWithAudio,
+        targetHeight: useAudioOnly ? null : _parseTargetHeight(qualityKey),
+        audioQuality: _audioQuality.ytdlpValue,
+      );
+    }
   }
 
   VideoInfo _createMinimalVideoInfo(PlaylistVideoItem item) {

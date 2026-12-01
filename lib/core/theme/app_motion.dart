@@ -1,87 +1,36 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/platform_settings_provider.dart';
 
 /// Motion tokens following the Material 3 Expressive motion hierarchy:
-/// primary transitions get energetic, spring-based motion while small
+/// transitions use continuous linear motion while small
 /// feedback stays quick and subtle. Durations and curves should come from
 /// here (or [appMotionDuration]) so the hierarchy stays consistent app-wide.
 abstract final class AppMotion {
   /// Quick feedback: press-down, small state flips.
-  static const Duration fast = Duration(milliseconds: 150);
+  static const Duration fast = Duration(milliseconds: 90);
 
   /// Component-level transitions: chip/status swaps, glow borders.
-  static const Duration short = Duration(milliseconds: 200);
+  static const Duration short = Duration(milliseconds: 120);
 
   /// Standard spatial transitions: tab switches, morphs, card entrances.
-  static const Duration medium = Duration(milliseconds: 350);
+  static const Duration medium = Duration(milliseconds: 190);
 
   /// Large transitions: page pushes, hero sections.
-  static const Duration long = Duration(milliseconds: 500);
+  static const Duration long = Duration(milliseconds: 260);
 
-  /// M3 emphasized easing for spatial transitions.
-  static const Curve emphasized = Curves.easeInOutCubicEmphasized;
+  /// Decisive ease-out spatial transitions.
+  static const Curve emphasized = Curves.easeOutCubic;
 
-  /// Decelerate curve for things entering the screen.
-  static const Curve decelerate = Curves.easeOutCubic;
+  /// Smooth entrance transitions.
+  static const Curve decelerate = Curves.easeOutQuart;
 
-  /// Accelerate curve for things leaving the screen.
+  /// Crisp exit transitions.
   static const Curve accelerate = Curves.easeInCubic;
 
-  /// Gentle overshoot spring for entrances and shape morphs.
-  static final SpringDescription spatialSpring =
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 380, ratio: 0.9);
-
-  /// Fast spring for press release and other quick returns.
-  static final SpringDescription snappySpring =
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 700, ratio: 0.85);
-
-  /// Looser spring reserved for celebratory one-shots (completion pop).
-  static final SpringDescription bounceSpring =
-      SpringDescription.withDampingRatio(mass: 1, stiffness: 320, ratio: 0.65);
-
-  /// Spring curve sampling [spatialSpring] over [medium].
-  static final Curve spatialSpringCurve = SpringCurve(
-    spring: spatialSpring,
-    duration: medium,
-  );
-
-  /// Spring curve sampling [snappySpring] over [fast].
-  static final Curve snappySpringCurve = SpringCurve(
-    spring: snappySpring,
-    duration: fast,
-  );
-
-  /// Spring curve sampling [bounceSpring] over [medium].
-  static final Curve bounceSpringCurve = SpringCurve(
-    spring: bounceSpring,
-    duration: medium,
-  );
-}
-
-/// A [Curve] backed by a real [SpringSimulation]. Lets spring physics plug
-/// into TweenAnimationBuilder/AnimatedScale/flutter_animate, which all take
-/// curves, without hand-rolling controllers. The [duration] window must be
-/// long enough for the spring to settle; the response is normalized so the
-/// curve ends exactly at 1 while overshoot is preserved.
-class SpringCurve extends Curve {
-  final SpringDescription spring;
-  final Duration duration;
-
-  SpringCurve({
-    required this.spring,
-    this.duration = const Duration(milliseconds: 500),
-  });
-
-  late final SpringSimulation _simulation = SpringSimulation(spring, 0, 1, 0);
-
-  @override
-  double transformInternal(double t) {
-    final seconds = duration.inMicroseconds / Duration.microsecondsPerSecond;
-    return _simulation.x(seconds * t) / _simulation.x(seconds);
-  }
+  /// Constant-speed motion shared by continuous progress and shimmer indicators.
+  static const Curve linear = Curves.linear;
 }
 
 /// Resolves the effective duration for an animation, honoring the user's
@@ -91,15 +40,65 @@ class SpringCurve extends Curve {
 /// registered there. Contexts without the settings provider (tests, isolated
 /// previews) default to animations enabled.
 Duration appMotionDuration(BuildContext context, Duration base) {
-  bool enabled;
+  bool enabled = true;
   try {
     enabled = context.select<PlatformSettingsProvider, bool>(
       (p) => p.enableAnimations,
     );
-  } on ProviderNotFoundException {
+  } catch (_) {
+    try {
+      enabled = Provider.of<PlatformSettingsProvider>(
+        context,
+        listen: false,
+      ).enableAnimations;
+    } catch (_) {
+      enabled = true;
+    }
+  }
+  if (!enabled) return Duration.zero;
+  final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  return reduceMotion ? Duration.zero : base;
+}
+
+/// Non-listening variant of [appMotionDuration] safe for lifecycle callbacks
+/// such as `didUpdateWidget` or `initState`.
+Duration readAppMotionDuration(BuildContext context, Duration base) {
+  bool enabled = true;
+  try {
+    enabled = Provider.of<PlatformSettingsProvider>(
+      context,
+      listen: false,
+    ).enableAnimations;
+  } catch (_) {
     enabled = true;
   }
   if (!enabled) return Duration.zero;
   final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
   return reduceMotion ? Duration.zero : base;
+}
+
+/// Returns true when animations are enabled in both app settings and OS
+/// accessibility preferences.
+bool appMotionEnabled(BuildContext context) {
+  return appMotionDuration(context, AppMotion.fast) > Duration.zero;
+}
+
+/// Keeps incoming and outgoing pages in one full-size slot.
+///
+/// [AnimatedSwitcher]'s default layout sizes to the current child and centers
+/// it, so full-screen swaps jump vertically and shorter pages float in the
+/// middle of the viewport.
+Widget aeroFillSwitcherLayout(
+  Widget? currentChild,
+  List<Widget> previousChildren,
+) {
+  return Stack(
+    alignment: Alignment.topCenter,
+    fit: StackFit.expand,
+    clipBehavior: Clip.hardEdge,
+    children: <Widget>[
+      ...previousChildren,
+      if (currentChild != null) currentChild,
+    ],
+  );
 }

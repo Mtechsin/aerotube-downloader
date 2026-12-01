@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/ffmpeg/ffmpeg_tool_service.dart';
 import '../services/ytdlp/ytdlp_tool_service.dart';
 import '../services/core/logging_service.dart';
+import '../services/core/fetch_priority.dart';
 import '../core/constants/app_constants.dart';
 import '../core/utils/platform_utils.dart';
 import '../core/utils/version_utils.dart';
@@ -85,6 +86,8 @@ class ToolUpdateProvider extends ChangeNotifier {
 
   bool _ytdlpCancelToken = false;
   bool _ffmpegCancelToken = false;
+  int _ytdlpOpGen = 0;
+  int _ffmpegOpGen = 0;
 
   // Throttling: track last notifyListeners call time per tool
   DateTime _lastYtdlpNotify = DateTime.fromMillisecondsSinceEpoch(0);
@@ -143,10 +146,13 @@ class ToolUpdateProvider extends ChangeNotifier {
       await installYtdlp();
     }
 
-    // Auto-check for updates if enabled - defer to after app is interactive.
-    // 3s is enough for the first frame; force so we always see the newest.
+    // Auto-check for updates if enabled - defer to after app is interactive
+    // and yield to any active interactive metadata fetch.
     if (autoCheckEnabled) {
-      Future.delayed(const Duration(seconds: 3), () {
+      Future.delayed(const Duration(seconds: 3), () async {
+        if (_isDisposed) return;
+        await FetchPriority.waitForIdle();
+        if (_isDisposed) return;
         unawaited(
           checkAllForUpdates(force: true).catchError((Object e, StackTrace st) {
             _logger.warning(
@@ -165,7 +171,14 @@ class ToolUpdateProvider extends ChangeNotifier {
   Future<void> _checkAvailability() async {
     // Ensure the path to the managed binary has been resolved before probing.
     // initialize() is a no-op when already done, so this is cheap after boot.
-    await _ytdlpService.initialize();
+    try {
+      await _ytdlpService.initialize();
+    } catch (e) {
+      _logger.warning(
+        'Could not initialize yt-dlp: $e',
+        component: 'ToolUpdateProvider',
+      );
+    }
 
     // Check yt-dlp
     final ytdlpAvailable = await _ytdlpService.isAvailable();
@@ -177,13 +190,20 @@ class ToolUpdateProvider extends ChangeNotifier {
     );
 
     // Check FFmpeg
-    await _ffmpegService.initialize();
-    final ffmpegVersion = await _ffmpegService.getVersion();
+    try {
+      await _ffmpegService.initialize();
+      final ffmpegVersion = await _ffmpegService.getVersion();
 
-    _ffmpegState = _ffmpegState.copyWith(
-      isAvailable: _ffmpegService.isAvailable,
-      currentVersion: ffmpegVersion,
-    );
+      _ffmpegState = _ffmpegState.copyWith(
+        isAvailable: _ffmpegService.isAvailable,
+        currentVersion: ffmpegVersion,
+      );
+    } catch (e) {
+      _logger.warning(
+        'Could not initialize FFmpeg: $e',
+        component: 'ToolUpdateProvider',
+      );
+    }
 
     // Always notify – UI needs to know "not found" state too (conditional was hiding errors)
     notifyListeners();
@@ -210,6 +230,7 @@ class ToolUpdateProvider extends ChangeNotifier {
     // Prevents Future.wait hammering same GitHub API rate limit
     await checkYtdlpForUpdate(force: force);
     await Future.delayed(const Duration(milliseconds: 500));
+    if (_isDisposed) return;
     await checkFfmpegForUpdate(force: force);
   }
 
@@ -345,12 +366,33 @@ class ToolUpdateProvider extends ChangeNotifier {
 
     _ffmpegState = _ffmpegState.copyWith(
       status: ToolUpdateStatus.checking,
-      statusMessage: 'Checking for updates...',
+      statusMessage: PlatformUtils.isAndroid
+          ? 'Checking bundled FFmpeg…'
+          : 'Checking for updates...',
       errorMessage: null,
     );
     notifyListeners();
 
     try {
+      if (PlatformUtils.isAndroid) {
+        await _ffmpegService.initialize(force: force);
+        final version = await _ffmpegService.getVersion();
+        final available = _ffmpegService.isAvailable;
+        _lastFfmpegCheck = DateTime.now();
+        _ffmpegState = ToolUpdateState(
+          tool: ToolType.ffmpeg,
+          status: available ? ToolUpdateStatus.upToDate : ToolUpdateStatus.error,
+          currentVersion: version,
+          statusMessage: available
+              ? 'Bundled with AeroTube'
+              : 'Bundled FFmpeg unavailable',
+          errorMessage: available
+              ? null
+              : 'AeroTube could not load bundled FFmpeg.',
+          isAvailable: available,
+        );
+        return;
+      }
       final updateInfo = await _ffmpegService.checkForUpdate();
       _lastFfmpegCheck = DateTime.now();
 
@@ -408,9 +450,9 @@ class ToolUpdateProvider extends ChangeNotifier {
           error: e,
         );
       }
+    } finally {
+      notifyListeners();
     }
-
-    notifyListeners();
   }
 
   /// Update yt-dlp to latest version
@@ -428,6 +470,7 @@ class ToolUpdateProvider extends ChangeNotifier {
       return false;
     }
 
+    final myGen = ++_ytdlpOpGen;
     _ytdlpCancelToken = false;
     _ytdlpState = _ytdlpState.copyWith(
       status: ToolUpdateStatus.downloading,
@@ -437,101 +480,120 @@ class ToolUpdateProvider extends ChangeNotifier {
     notifyListeners();
 
     String? lastStatusMessage;
-    final bool success;
-    if (PlatformUtils.isAndroid) {
-      final downloadUrl = AppConstants.ytdlpAndroidDownloadUrl;
+    bool success = false;
+    try {
+      if (PlatformUtils.isAndroid) {
+        final downloadUrl = AppConstants.ytdlpAndroidDownloadUrl;
 
-      _logger.info(
-        'Calling downloadAndInstallUpdate for Android',
-        component: 'ToolUpdateProvider',
-      );
-
-      success = await _ytdlpService.downloadAndInstallUpdate(
-        downloadUrl,
-        onProgress: (progress) {
-          final now = DateTime.now();
-          if (now.difference(_lastYtdlpNotify).inMilliseconds >=
-              _progressThrottleMs) {
-            _lastYtdlpNotify = now;
-            _ytdlpState = _ytdlpState.copyWith(progress: progress);
-            notifyListeners();
-          }
-        },
-        onStatus: (status) {
-          lastStatusMessage = status;
-          _lastYtdlpNotify = DateTime.now();
-          _ytdlpState = _ytdlpState.copyWith(statusMessage: status);
-          notifyListeners();
-        },
-        isCancelled: () => _ytdlpCancelToken,
-      );
-
-      _logger.info(
-        'downloadAndInstallUpdate returned: $success',
-        component: 'ToolUpdateProvider',
-      );
-
-      if (success) {
-        _ytdlpState = _ytdlpState.copyWith(
-          progress: 1.0,
-          currentVersion: await _ytdlpService.getVersion(),
-          latestVersion: await _ytdlpService.getLatestVersion(),
-          isAvailable: true,
+        _logger.info(
+          'Calling downloadAndInstallUpdate for Android',
+          component: 'ToolUpdateProvider',
         );
-      }
-    } else {
-      final downloadUrl = AppConstants.ytdlpWindowsDownloadUrl;
 
-      success = await _ytdlpService.downloadAndInstallUpdate(
-        downloadUrl,
-        onProgress: (progress) {
-          final now = DateTime.now();
-          if (now.difference(_lastYtdlpNotify).inMilliseconds >=
-              _progressThrottleMs) {
-            _lastYtdlpNotify = now;
-            _ytdlpState = _ytdlpState.copyWith(progress: progress);
+        success = await _ytdlpService.downloadAndInstallUpdate(
+          downloadUrl,
+          onProgress: (progress) {
+            if (myGen != _ytdlpOpGen || _isDisposed) return;
+            final now = DateTime.now();
+            if (now.difference(_lastYtdlpNotify).inMilliseconds >=
+                _progressThrottleMs) {
+              _lastYtdlpNotify = now;
+              _ytdlpState = _ytdlpState.copyWith(progress: progress);
+              notifyListeners();
+            }
+          },
+          onStatus: (status) {
+            if (myGen != _ytdlpOpGen || _isDisposed) return;
+            lastStatusMessage = status;
+            _lastYtdlpNotify = DateTime.now();
+            _ytdlpState = _ytdlpState.copyWith(statusMessage: status);
             notifyListeners();
-          }
-        },
-        onStatus: (status) {
-          lastStatusMessage = status;
-          _lastYtdlpNotify = DateTime.now();
-          _ytdlpState = _ytdlpState.copyWith(statusMessage: status);
-          notifyListeners();
-        },
-        isCancelled: () => _ytdlpCancelToken,
-      );
-    }
+          },
+          isCancelled: () => _ytdlpCancelToken || myGen != _ytdlpOpGen,
+        );
 
-    if (success) {
-      await _settingsProvider.checkToolsAvailability();
-      _ytdlpState = _ytdlpState.copyWith(
-        status: ToolUpdateStatus.upToDate,
-        currentVersion: _ytdlpState.latestVersion,
-        progress: 1.0,
-        statusMessage: 'Update complete!',
-      );
-      _logger.showUserLog(
-        'yt-dlp updated to version ${_ytdlpState.latestVersion}',
-      );
-    } else {
-      if (_ytdlpCancelToken) {
-        _ytdlpState = _ytdlpState.copyWith(
-          status: ToolUpdateStatus.idle,
-          statusMessage: 'Cancelled',
+        _logger.info(
+          'downloadAndInstallUpdate returned: $success',
+          component: 'ToolUpdateProvider',
         );
       } else {
-        final message = lastStatusMessage ?? 'Update failed';
-        _ytdlpState = _ytdlpState.copyWith(
-          status: ToolUpdateStatus.error,
-          statusMessage: message,
-          errorMessage: message,
+        final downloadUrl = AppConstants.ytdlpWindowsDownloadUrl;
+
+        success = await _ytdlpService.downloadAndInstallUpdate(
+          downloadUrl,
+          onProgress: (progress) {
+            if (myGen != _ytdlpOpGen || _isDisposed) return;
+            final now = DateTime.now();
+            if (now.difference(_lastYtdlpNotify).inMilliseconds >=
+                _progressThrottleMs) {
+              _lastYtdlpNotify = now;
+              _ytdlpState = _ytdlpState.copyWith(progress: progress);
+              notifyListeners();
+            }
+          },
+          onStatus: (status) {
+            if (myGen != _ytdlpOpGen || _isDisposed) return;
+            lastStatusMessage = status;
+            _lastYtdlpNotify = DateTime.now();
+            _ytdlpState = _ytdlpState.copyWith(statusMessage: status);
+            notifyListeners();
+          },
+          isCancelled: () => _ytdlpCancelToken || myGen != _ytdlpOpGen,
         );
-        _logger.showUserLog(message, isError: true);
+      }
+
+      if (myGen != _ytdlpOpGen || _isDisposed) return false;
+
+      if (success) {
+        await _settingsProvider.checkToolsAvailability();
+        final installedVersion = await _ytdlpService.getVersion();
+        final latestVersion =
+            _ytdlpState.latestVersion ?? await _ytdlpService.getLatestVersion();
+        final resolvedVersion = installedVersion ?? latestVersion;
+        _ytdlpState = _ytdlpState.copyWith(
+          status: ToolUpdateStatus.upToDate,
+          currentVersion: resolvedVersion,
+          latestVersion: latestVersion,
+          isAvailable: true,
+          progress: 1.0,
+          statusMessage: 'Update complete!',
+        );
+        _logger.showUserLog(
+          resolvedVersion != null
+              ? 'yt-dlp updated to version $resolvedVersion'
+              : 'yt-dlp updated successfully',
+        );
+      } else {
+        if (_ytdlpCancelToken) {
+          _ytdlpState = _ytdlpState.copyWith(
+            status: ToolUpdateStatus.idle,
+            statusMessage: 'Cancelled',
+          );
+        } else {
+          final message = lastStatusMessage ?? 'Update failed';
+          _ytdlpState = _ytdlpState.copyWith(
+            status: ToolUpdateStatus.error,
+            statusMessage: message,
+            errorMessage: message,
+          );
+          _logger.showUserLog(message, isError: true);
+        }
+      }
+    } catch (e) {
+      if (myGen != _ytdlpOpGen || _isDisposed) return false;
+      final message = 'Update failed: $e';
+      _ytdlpState = _ytdlpState.copyWith(
+        status: ToolUpdateStatus.error,
+        statusMessage: message,
+        errorMessage: message,
+      );
+      _logger.showUserLog(message, isError: true);
+      return false;
+    } finally {
+      if (myGen == _ytdlpOpGen) {
+        notifyListeners();
       }
     }
-
-    notifyListeners();
     return success;
   }
 
@@ -539,6 +601,7 @@ class ToolUpdateProvider extends ChangeNotifier {
   Future<bool> updateFfmpeg() async {
     if (_ffmpegState.status != ToolUpdateStatus.updateAvailable) return false;
 
+    final myGen = ++_ffmpegOpGen;
     _ffmpegCancelToken = false;
     _ffmpegState = _ffmpegState.copyWith(
       status: ToolUpdateStatus.downloading,
@@ -547,57 +610,81 @@ class ToolUpdateProvider extends ChangeNotifier {
     );
     notifyListeners();
 
-    final success = await _ffmpegService.update(
-      onProgress: (progress) {
-        final now = DateTime.now();
-        if (now.difference(_lastFfmpegNotify).inMilliseconds >=
-            _progressThrottleMs) {
-          _lastFfmpegNotify = now;
-          _ffmpegState = _ffmpegState.copyWith(progress: progress);
+    bool success = false;
+    try {
+      success = await _ffmpegService.update(
+        onProgress: (progress) {
+          if (myGen != _ffmpegOpGen || _isDisposed) return;
+          final now = DateTime.now();
+          if (now.difference(_lastFfmpegNotify).inMilliseconds >=
+              _progressThrottleMs) {
+            _lastFfmpegNotify = now;
+            _ffmpegState = _ffmpegState.copyWith(progress: progress);
+            notifyListeners();
+          }
+        },
+        onStatus: (status) {
+          if (myGen != _ffmpegOpGen || _isDisposed) return;
+          _lastFfmpegNotify = DateTime.now();
+          _ffmpegState = _ffmpegState.copyWith(statusMessage: status);
           notifyListeners();
-        }
-      },
-      onStatus: (status) {
-        _lastFfmpegNotify = DateTime.now();
-        _ffmpegState = _ffmpegState.copyWith(statusMessage: status);
-        notifyListeners();
-      },
-      isCancelled: () => _ffmpegCancelToken,
-    );
+        },
+        isCancelled: () => _ffmpegCancelToken || myGen != _ffmpegOpGen,
+      );
 
-    if (success) {
-      await _checkAvailability();
-      _ffmpegState = _ffmpegState.copyWith(
-        status: ToolUpdateStatus.upToDate,
-        currentVersion: _ffmpegState.latestVersion,
-        progress: 1.0,
-        statusMessage: 'Update complete!',
-      );
-      _logger.showUserLog(
-        'FFmpeg updated to version ${_ffmpegState.latestVersion}',
-      );
-    } else {
-      if (_ffmpegCancelToken) {
+      if (myGen != _ffmpegOpGen || _isDisposed) return false;
+
+      if (success) {
+        await _checkAvailability();
         _ffmpegState = _ffmpegState.copyWith(
-          status: ToolUpdateStatus.idle,
-          statusMessage: 'Cancelled',
+          status: ToolUpdateStatus.upToDate,
+          currentVersion: _ffmpegState.latestVersion ?? _ffmpegState.currentVersion,
+          progress: 1.0,
+          statusMessage: 'Update complete!',
+        );
+        _logger.showUserLog(
+          _ffmpegState.latestVersion != null
+              ? 'FFmpeg updated to version ${_ffmpegState.latestVersion}'
+              : 'FFmpeg updated successfully',
         );
       } else {
-        _ffmpegState = _ffmpegState.copyWith(
-          status: ToolUpdateStatus.error,
-          errorMessage: 'Update failed',
-        );
+        if (_ffmpegCancelToken) {
+          _ffmpegState = _ffmpegState.copyWith(
+            status: ToolUpdateStatus.idle,
+            statusMessage: 'Cancelled',
+          );
+        } else {
+          _ffmpegState = _ffmpegState.copyWith(
+            status: ToolUpdateStatus.error,
+            errorMessage: 'Update failed',
+          );
+        }
+      }
+    } catch (e) {
+      if (myGen != _ffmpegOpGen || _isDisposed) return false;
+      _ffmpegState = _ffmpegState.copyWith(
+        status: ToolUpdateStatus.error,
+        errorMessage: 'Update failed: $e',
+      );
+      return false;
+    } finally {
+      if (myGen == _ffmpegOpGen) {
+        notifyListeners();
       }
     }
 
-    notifyListeners();
     return success;
   }
 
   /// Install FFmpeg
   Future<bool> installFfmpeg() async {
     if (_ffmpegState.isBusy) return false;
+    if (PlatformUtils.isAndroid) {
+      await checkFfmpegForUpdate(force: true);
+      return _ffmpegState.isAvailable;
+    }
 
+    final myGen = ++_ffmpegOpGen;
     _ffmpegCancelToken = false;
     _ffmpegState = _ffmpegState.copyWith(
       status: ToolUpdateStatus.downloading,
@@ -606,48 +693,65 @@ class ToolUpdateProvider extends ChangeNotifier {
     );
     notifyListeners();
 
-    final success = await _ffmpegService.downloadAndInstall(
-      onProgress: (progress) {
-        final now = DateTime.now();
-        if (now.difference(_lastFfmpegNotify).inMilliseconds >=
-            _progressThrottleMs) {
-          _lastFfmpegNotify = now;
-          _ffmpegState = _ffmpegState.copyWith(progress: progress);
+    bool success = false;
+    try {
+      success = await _ffmpegService.downloadAndInstall(
+        onProgress: (progress) {
+          if (myGen != _ffmpegOpGen || _isDisposed) return;
+          final now = DateTime.now();
+          if (now.difference(_lastFfmpegNotify).inMilliseconds >=
+              _progressThrottleMs) {
+            _lastFfmpegNotify = now;
+            _ffmpegState = _ffmpegState.copyWith(progress: progress);
+            notifyListeners();
+          }
+        },
+        onStatus: (status) {
+          if (myGen != _ffmpegOpGen || _isDisposed) return;
+          _lastFfmpegNotify = DateTime.now();
+          _ffmpegState = _ffmpegState.copyWith(statusMessage: status);
           notifyListeners();
-        }
-      },
-      onStatus: (status) {
-        _lastFfmpegNotify = DateTime.now();
-        _ffmpegState = _ffmpegState.copyWith(statusMessage: status);
-        notifyListeners();
-      },
-      isCancelled: () => _ffmpegCancelToken,
-    );
-
-    if (success) {
-      await _checkAvailability();
-      await _settingsProvider.checkToolsAvailability();
-      _ffmpegState = _ffmpegState.copyWith(
-        status: ToolUpdateStatus.upToDate,
-        progress: 1.0,
-        statusMessage: 'Installation complete!',
+        },
+        isCancelled: () => _ffmpegCancelToken || myGen != _ffmpegOpGen,
       );
-      _logger.showUserLog('FFmpeg installed successfully');
-    } else {
-      if (_ffmpegCancelToken) {
+
+      if (myGen != _ffmpegOpGen || _isDisposed) return false;
+
+      if (success) {
+        await _checkAvailability();
+        await _settingsProvider.checkToolsAvailability();
         _ffmpegState = _ffmpegState.copyWith(
-          status: ToolUpdateStatus.idle,
-          statusMessage: 'Cancelled',
+          status: ToolUpdateStatus.upToDate,
+          progress: 1.0,
+          statusMessage: 'Installation complete!',
         );
+        _logger.showUserLog('FFmpeg installed successfully');
       } else {
-        _ffmpegState = _ffmpegState.copyWith(
-          status: ToolUpdateStatus.error,
-          errorMessage: 'Installation failed',
-        );
+        if (_ffmpegCancelToken) {
+          _ffmpegState = _ffmpegState.copyWith(
+            status: ToolUpdateStatus.idle,
+            statusMessage: 'Cancelled',
+          );
+        } else {
+          _ffmpegState = _ffmpegState.copyWith(
+            status: ToolUpdateStatus.error,
+            errorMessage: 'Installation failed',
+          );
+        }
+      }
+    } catch (e) {
+      if (myGen != _ffmpegOpGen || _isDisposed) return false;
+      _ffmpegState = _ffmpegState.copyWith(
+        status: ToolUpdateStatus.error,
+        errorMessage: 'Installation failed: $e',
+      );
+      return false;
+    } finally {
+      if (myGen == _ffmpegOpGen) {
+        notifyListeners();
       }
     }
 
-    notifyListeners();
     return success;
   }
 
@@ -731,6 +835,8 @@ class ToolUpdateProvider extends ChangeNotifier {
         return false;
       }
 
+      // Transition out of downloading so checkYtdlpForUpdate does not skip on isBusy.
+      _ytdlpState = _ytdlpState.copyWith(status: ToolUpdateStatus.idle);
       // Refresh status (force to bypass debounce after fresh install)
       await checkYtdlpForUpdate(force: true);
 
@@ -764,6 +870,7 @@ class ToolUpdateProvider extends ChangeNotifier {
 
   /// Cancel ongoing operations
   void cancelYtdlpUpdate() {
+    _ytdlpOpGen++;
     _ytdlpCancelToken = true;
     _ytdlpState = _ytdlpState.copyWith(
       status: ToolUpdateStatus.idle,
@@ -773,6 +880,7 @@ class ToolUpdateProvider extends ChangeNotifier {
   }
 
   void cancelFfmpegUpdate() {
+    _ffmpegOpGen++;
     _ffmpegCancelToken = true;
     _ffmpegState = _ffmpegState.copyWith(
       status: ToolUpdateStatus.idle,

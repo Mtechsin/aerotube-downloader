@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../models/download_item.dart';
@@ -9,6 +10,8 @@ import '../../models/playlist_info.dart';
 import '../notification/notification_service.dart';
 import '../core/logging_service.dart';
 import '../core/download_helper.dart';
+import 'video_info_cache.dart';
+import 'ytdlp_release_checker.dart';
 import 'ytdlp_tool_service.dart';
 import '../core/certificate_pinning_service.dart';
 import '../../core/constants/app_constants.dart';
@@ -19,6 +22,36 @@ import '../../core/utils/error_helper.dart';
 
 export 'ytdlp_tool_service.dart' show YtdlpUpdateInfo;
 
+VideoInfo _parseVideoInfoIsolate(String stdout) {
+  final trimmed = stdout.trim();
+  if (trimmed.isEmpty) {
+    throw YtdlpException(
+      'Failed to fetch video info: Empty output from yt-dlp',
+    );
+  }
+  final lines = trimmed.split('\n').where((l) => l.trim().isNotEmpty).toList();
+  if (lines.isEmpty) {
+    throw YtdlpException(
+      'Failed to fetch video info: No valid JSON lines in output',
+    );
+  }
+  String? jsonLine;
+  for (final line in lines) {
+    final t = line.trim();
+    if (t.startsWith('{')) {
+      jsonLine = t;
+      break;
+    }
+  }
+  if (jsonLine == null) {
+    throw YtdlpException(
+      'Failed to fetch video info: No JSON object found in output',
+    );
+  }
+  final json = jsonDecode(jsonLine) as Map<String, dynamic>;
+  return VideoInfo.fromJson(json);
+}
+
 class YtdlpService implements YtdlpToolService {
   String _ytdlpPath;
   String? _cookiePath;
@@ -28,41 +61,65 @@ class YtdlpService implements YtdlpToolService {
   String? _userAgent;
   bool _enableCookies = false;
   bool _isInitialized = false;
-  final NotificationService? _notificationService;
-  final CertificatePinningService _certPinningService = CertificatePinningService();
-  String? _cachedLatestVersion;
-  DateTime? _cacheTime;
-  static DateTime? _lastFetchAttempt;
-  static const Duration _cacheExpiry = Duration(minutes: 60);
-  static const Duration _throttleWindow = Duration(seconds: 60);
-  final _videoInfoCache = <String, VideoInfo>{};
-  static const int _maxCacheSize = 30;
+  final CertificatePinningService _certPinningService =
+      CertificatePinningService();
+  late final YtdlpReleaseChecker _releaseChecker = YtdlpReleaseChecker(
+    componentName: 'YtdlpService',
+    clientFactory: _certPinningService.createPinnedHttpClient,
+  );
+  final MetadataCache<VideoInfo> _videoCache = MetadataCache<VideoInfo>();
+  final MetadataCache<PlaylistInfo> _playlistCache = MetadataCache<PlaylistInfo>();
   String? _cachedVersion;
-  HttpClient? _pinnedClient;
+  String? _extractorCachePath;
+  String? _pluginDirPath;
 
-  String? _getGithubToken() {
-    try {
-      final env = Platform.environment['GITHUB_TOKEN'];
-      if (env != null && env.isNotEmpty) return env;
-    } catch (_) {}
-    const fromEnv = String.fromEnvironment('GITHUB_TOKEN');
-    if (fromEnv.isNotEmpty) return fromEnv;
-    return null;
-  }
+  static const String _ejsCachePluginSource = '''import os
+import sys
 
-  bool _isRateLimitError(Object e) {
-    final msg = e.toString().toLowerCase();
-    return msg.contains('rate limit') ||
-        msg.contains('403') ||
-        msg.contains('429');
-  }
+try:
+    from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+    EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE = True
+except Exception:
+    pass
+
+
+def _prune_challenge_cache():
+    try:
+        argv = sys.argv
+        if '--cache-dir' not in argv:
+            return
+        idx = argv.index('--cache-dir')
+        if idx + 1 >= len(argv):
+            return
+        cache_dir = os.path.join(argv[idx + 1], 'challenge-solver')
+        if not os.path.isdir(cache_dir):
+            return
+        players = []
+        for name in os.listdir(cache_dir):
+            if name.startswith('player') and name.endswith('.json'):
+                p = os.path.join(cache_dir, name)
+                try:
+                    players.append((os.path.getmtime(p), p))
+                except OSError:
+                    pass
+        if len(players) > 3:
+            players.sort(reverse=True)
+            for _, old_path in players[3:]:
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+_prune_challenge_cache()
+''';
 
   static const String _windowsDownloadUrl =
       AppConstants.ytdlpWindowsDownloadUrl;
-  static const String _linuxDownloadUrl =
-      AppConstants.ytdlpLinuxDownloadUrl;
-  static const String _macosDownloadUrl =
-      AppConstants.ytdlpMacosDownloadUrl;
+  static const String _linuxDownloadUrl = AppConstants.ytdlpLinuxDownloadUrl;
+  static const String _macosDownloadUrl = AppConstants.ytdlpMacosDownloadUrl;
 
   YtdlpService({
     String? ytdlpPath,
@@ -75,8 +132,7 @@ class YtdlpService implements YtdlpToolService {
        _cookiePath = cookiePath,
        _cookieBrowser = cookieBrowser,
        _webViewPath = webViewPath,
-       _ffmpegPath = ffmpegPath,
-       _notificationService = notificationService;
+       _ffmpegPath = ffmpegPath;
 
   @override
   set ytdlpPath(String path) {
@@ -85,6 +141,7 @@ class YtdlpService implements YtdlpToolService {
       _cachedVersion = null;
     }
   }
+
   @override
   String get ytdlpPath => _ytdlpPath;
   @override
@@ -118,11 +175,55 @@ class YtdlpService implements YtdlpToolService {
           (_cookieBrowser != null && _cookieBrowser != 'none') ||
           (_webViewPath != null));
 
-  String? get activeCookieSource => _cookiePath != null
-      ? 'file'
-      : (_cookieBrowser != 'none'
-            ? 'browser'
-            : (_webViewPath != null ? 'webview' : null));
+  String? get activeCookieSource {
+    if (_cookiePath != null) return 'file';
+    // H4: null != 'none' is true in Dart — must null-check before comparing.
+    if (_cookieBrowser != null && _cookieBrowser != 'none') return 'browser';
+    if (_webViewPath != null) return 'webview';
+    return null;
+  }
+
+  /// H7: true when cookies-from-browser / WebView profile is the active
+  /// auth source. In that case a hardcoded Chrome UA can mismatch the
+  /// browser session and cause YouTube to reject it — skip --user-agent.
+  bool get _usesBrowserCookieSource =>
+      _enableCookies &&
+      (_webViewPath != null ||
+          (_cookieBrowser != null && _cookieBrowser != 'none'));
+
+  Future<void> _ensureExtractorCacheAndPlugin() async {
+    if (_extractorCachePath != null && _pluginDirPath != null) return;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      _extractorCachePath = p.join(dir.path, 'ytdlp-extractor');
+      _pluginDirPath = p.join(dir.path, 'aerotube-ytdlp-plugins');
+
+      final pluginDir = Directory(
+        p.join(_pluginDirPath!, 'ejs_cache', 'yt_dlp_plugins', 'extractor'),
+      );
+      if (!await pluginDir.exists()) {
+        await pluginDir.create(recursive: true);
+      } else {
+        await for (final entity in pluginDir.list()) {
+          if (entity is File && p.basename(entity.path) != 'aerotube_ejs_cache.py') {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+      final pluginFile = File(p.join(pluginDir.path, 'aerotube_ejs_cache.py'));
+      if (!await pluginFile.exists() ||
+          await pluginFile.readAsString() != _ejsCachePluginSource) {
+        await pluginFile.writeAsString(_ejsCachePluginSource);
+      }
+    } catch (e) {
+      LoggingService().warning(
+        'Failed to prepare yt-dlp EJS cache plugin: $e',
+        component: 'YtdlpService',
+      );
+    }
+  }
 
   /// Initialize the service: locate or download yt-dlp
   @override
@@ -135,6 +236,7 @@ class YtdlpService implements YtdlpToolService {
 
     try {
       final dir = await getApplicationSupportDirectory();
+      await _ensureExtractorCacheAndPlugin();
       final executableName = PlatformUtils.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
       final localPath = p.join(dir.path, 'bin', executableName);
       final localFile = File(localPath);
@@ -188,8 +290,8 @@ class YtdlpService implements YtdlpToolService {
     final url = PlatformUtils.isWindows
         ? _windowsDownloadUrl
         : PlatformUtils.isMacOS
-            ? _macosDownloadUrl
-            : _linuxDownloadUrl;
+        ? _macosDownloadUrl
+        : _linuxDownloadUrl;
     // Use a private temp directory with a random suffix (O_EXCL semantics)
     // instead of a guessable millisecond-timestamp name in the shared temp
     // dir, which was vulnerable to predicted-name symlink/hijack races (M11).
@@ -205,8 +307,12 @@ class YtdlpService implements YtdlpToolService {
         final backupFile = File('${targetFile.path}.bak');
         final newFile = File('${targetFile.path}.new');
         // Clean stale temp files
-        try { if (await backupFile.exists()) await backupFile.delete(); } catch (_) {}
-        try { if (await newFile.exists()) await newFile.delete(); } catch (_) {}
+        try {
+          if (await backupFile.exists()) await backupFile.delete();
+        } catch (_) {}
+        try {
+          if (await newFile.exists()) await newFile.delete();
+        } catch (_) {}
         await File(tempPath).copy(newFile.path);
         await targetFile.rename(backupFile.path);
         try {
@@ -214,15 +320,23 @@ class YtdlpService implements YtdlpToolService {
           await backupFile.delete();
         } catch (e) {
           // Restore original on failure
-          try { if (await targetFile.exists()) await targetFile.delete(); } catch (_) {}
-          try { await backupFile.rename(targetFile.path); } catch (_) {}
-          try { if (await newFile.exists()) await newFile.delete(); } catch (_) {}
+          try {
+            if (await targetFile.exists()) await targetFile.delete();
+          } catch (_) {}
+          try {
+            await backupFile.rename(targetFile.path);
+          } catch (_) {}
+          try {
+            if (await newFile.exists()) await newFile.delete();
+          } catch (_) {}
           throw YtdlpException('Failed to copy temp file: $e');
         }
       } else {
         // No existing binary: copy via temp .new then rename for atomicity
         final newFile = File('${targetFile.path}.new');
-        try { if (await newFile.exists()) await newFile.delete(); } catch (_) {}
+        try {
+          if (await newFile.exists()) await newFile.delete();
+        } catch (_) {}
         await File(tempPath).copy(newFile.path);
         await newFile.rename(targetFile.path);
       }
@@ -249,8 +363,10 @@ class YtdlpService implements YtdlpToolService {
   @override
   Future<bool> update() async {
     try {
-      final result = await Process.run(_ytdlpPath, ['-U']).timeout(
+      final result = await _runWithTimeoutTracked(
+        ['-U'],
         const Duration(seconds: 45),
+        timeoutMessage: 'yt-dlp -U timed out',
       );
       if (result.exitCode == 0) {
         _cachedVersion = null;
@@ -267,12 +383,13 @@ class YtdlpService implements YtdlpToolService {
       );
     }
 
-    // Direct binary download fallback
-    return downloadAndInstallUpdate(
-      AppConstants.ytdlpWindowsDownloadUrl,
-      onProgress: (_) {},
-      onStatus: (_) {},
-    );
+    // Direct binary download fallback — pick URL by platform (not always .exe).
+    final url = PlatformUtils.isWindows
+        ? _windowsDownloadUrl
+        : PlatformUtils.isMacOS
+        ? _macosDownloadUrl
+        : _linuxDownloadUrl;
+    return downloadAndInstallUpdate(url, onProgress: (_) {}, onStatus: (_) {});
   }
 
   /// Check if yt-dlp is available.
@@ -283,6 +400,15 @@ class YtdlpService implements YtdlpToolService {
   /// is a simple `--version` call (~5 ms) so the cost is negligible.
   @override
   Future<bool> isAvailable() async {
+    // Fast-path: once yt-dlp has been verified for the current path, avoid
+    // spawning a ~300-800ms PyInstaller process on every fetch. Never cache
+    // false so a later install/path fix still succeeds.
+    if (_cachedVersion != null) {
+      if (!p.isAbsolute(_ytdlpPath) || File(_ytdlpPath).existsSync()) {
+        return true;
+      }
+      _cachedVersion = null;
+    }
     try {
       // First try with current path
       var result = await Process.run(_ytdlpPath, ['--version']);
@@ -292,7 +418,8 @@ class YtdlpService implements YtdlpToolService {
       }
 
       // On Windows, retry with .exe suffix if the bare name failed
-      if (PlatformUtils.isWindows && !_ytdlpPath.toLowerCase().endsWith('.exe')) {
+      if (PlatformUtils.isWindows &&
+          !_ytdlpPath.toLowerCase().endsWith('.exe')) {
         result = await Process.run('$_ytdlpPath.exe', ['--version']);
         if (result.exitCode == 0) {
           ytdlpPath = '$_ytdlpPath.exe'; // setter clears version cache
@@ -304,7 +431,8 @@ class YtdlpService implements YtdlpToolService {
       return false;
     } catch (e) {
       // If process launch fails on Windows, retry with .exe
-      if (PlatformUtils.isWindows && !_ytdlpPath.toLowerCase().endsWith('.exe')) {
+      if (PlatformUtils.isWindows &&
+          !_ytdlpPath.toLowerCase().endsWith('.exe')) {
         try {
           final result = await Process.run('$_ytdlpPath.exe', ['--version']);
           if (result.exitCode == 0) {
@@ -368,164 +496,18 @@ class YtdlpService implements YtdlpToolService {
 
   /// Check if a newer version of yt-dlp is available on GitHub
   @override
-  Future<String?> getLatestVersion({bool forceRefresh = false}) async {
-    final now = DateTime.now();
-
-    // ── Throttle: at most once per 60s (prevents hammering under VPN shared IP)
-    if (!forceRefresh &&
-        _lastFetchAttempt != null &&
-        now.difference(_lastFetchAttempt!) < _throttleWindow) {
-      if (_cachedLatestVersion != null) {
-        LoggingService().debug(
-          'getLatestVersion throttled, returning cached $_cachedLatestVersion',
-          component: 'YtdlpService',
-        );
-        return _cachedLatestVersion;
-      }
-      // No cache yet but still throttled -> avoid network hammer
-      LoggingService().debug(
-        'getLatestVersion throttled, no cache yet',
-        component: 'YtdlpService',
-      );
-      return null;
-    }
-
-    // ── Cache expiry: 60 minutes
-    if (!forceRefresh &&
-        _cachedLatestVersion != null &&
-        _cacheTime != null &&
-        now.difference(_cacheTime!) < _cacheExpiry) {
-      return _cachedLatestVersion;
-    }
-
-    // Mark attempt time BEFORE network (prevents concurrent hammering)
-    _lastFetchAttempt = now;
-
-    final token = _getGithubToken();
-
-    Future<String?> tryFetch(HttpClient client) async {
-      final request = await client.getUrl(
-        Uri.parse(AppConstants.ytdlpLatestReleaseApiUrl),
-      );
-      request.headers.set('Accept', 'application/vnd.github.v3+json');
-      request.headers.set('User-Agent', 'AeroTube-Updater');
-      if (token != null && token.isNotEmpty) {
-        request.headers.set('Authorization', 'Bearer $token');
-      }
-      final httpResponse = await request.close().timeout(
-        const Duration(seconds: 15),
-      );
-      final responseBody = await httpResponse.transform(utf8.decoder).join();
-      if (httpResponse.statusCode == 200) {
-        final data = jsonDecode(responseBody);
-        final tagName = data['tag_name'] as String?;
-        if (tagName != null && tagName.isNotEmpty) {
-          _cachedLatestVersion = tagName;
-          _cacheTime = DateTime.now();
-          return tagName;
-        }
-        return null;
-      } else if (httpResponse.statusCode == 403 ||
-          httpResponse.statusCode == 429) {
-        final snippet = responseBody.length > 300
-            ? '${responseBody.substring(0, 300)}...'
-            : responseBody;
-        throw YtdlpException(
-          'GitHub API rate limit (${httpResponse.statusCode}). $snippet Try again in a few minutes or check manually at https://github.com/yt-dlp/yt-dlp/releases',
-        );
-      } else {
-        throw YtdlpException(
-          'GitHub API error ${httpResponse.statusCode}: $responseBody',
-        );
-      }
-    }
-
-    try {
-      _pinnedClient ??= _certPinningService.createPinnedHttpClient();
-      final result = await tryFetch(_pinnedClient!);
-      return result;
-    } catch (e) {
-      // Rate-limit -> return cached if available instead of hammering with fallback
-      if (_isRateLimitError(e)) {
-        if (_cachedLatestVersion != null) {
-          LoggingService().warning(
-            'Rate limited but returning cached version $_cachedLatestVersion: $e',
-            component: 'YtdlpService',
-          );
-          return _cachedLatestVersion;
-        }
-        rethrow;
-      }
-      LoggingService().warning(
-        'Pinned client failed, falling back to plain HttpClient: $e',
-        component: 'YtdlpService',
-      );
-      // Fallback: plain client only for non-rate-limit failures (e.g. cert quirks)
-      HttpClient? fallback;
-      try {
-        fallback = HttpClient();
-        final result = await tryFetch(fallback);
-        fallback.close(force: true);
-        return result;
-      } catch (e2) {
-        fallback?.close(force: true);
-        if (_isRateLimitError(e2) && _cachedLatestVersion != null) {
-          LoggingService().warning(
-            'Fallback rate limited but returning cached $_cachedLatestVersion',
-            component: 'YtdlpService',
-          );
-          return _cachedLatestVersion;
-        }
-        if (e2 is YtdlpException) rethrow;
-        LoggingService().warning(
-          'Fallback client also failed: $e2',
-          component: 'YtdlpService',
-        );
-        throw YtdlpException('Failed to check latest version: $e2');
-      }
-    }
-  }
+  Future<String?> getLatestVersion({bool forceRefresh = false}) =>
+      _releaseChecker.getLatestVersion(forceRefresh: forceRefresh);
 
   bool isNewerVersion(String current, String latest) =>
       VersionUtils.isNewerVersion(current, latest);
 
-  /// Detect if an error suggests yt-dlp is broken or outdated
-  bool isBrokenError(String error) {
-    final lowerError = error.toLowerCase();
-    return lowerError.contains('outdated') ||
-        lowerError.contains('update') ||
-        lowerError.contains('signature') ||
-        lowerError.contains('decipher') ||
-        lowerError.contains('extraction failed');
-  }
+  /// Detect if an error suggests yt-dlp is broken or outdated.
+  /// Shared with Android via [ErrorHelper.isBrokenExtractorError].
+  bool isBrokenError(String error) => ErrorHelper.isBrokenExtractorError(error);
 
   // ── VPN helpers ──────────────────────────────────────────────────────
-  bool _isVpnNetworkError(String msg) {
-    final l = msg.toLowerCase();
-    return l.contains('temporary failure in name resolution') ||
-        l.contains('unable to download webpage') ||
-        l.contains('unable to download json') ||
-        l.contains('unable to download api') ||
-        l.contains('connection timed out') ||
-        l.contains('timed out') ||
-        l.contains('operation timed out') ||
-        l.contains('socket timeout') ||
-        l.contains('read timed out') ||
-        l.contains('failed to resolve') ||
-        l.contains('getaddrinfo failed') ||
-        l.contains('name or service not known') ||
-        l.contains('name not known') ||
-        l.contains('network is unreachable') ||
-        l.contains('no address associated with hostname') ||
-        l.contains('failed host lookup') ||
-        l.contains('connection reset') ||
-        l.contains('connection refused') ||
-        l.contains('network is down') ||
-        l.contains('no route to host') ||
-        l.contains('ssl:') && l.contains('timeout') ||
-        l.contains('errno 110') ||
-        l.contains('errno -3');
-  }
+  bool _isVpnNetworkError(String msg) => ErrorHelper.isVpnOrNetworkError(msg);
 
   bool _isCookieRelatedError(String msg) {
     final l = msg.toLowerCase();
@@ -554,6 +536,9 @@ class YtdlpService implements YtdlpToolService {
       '--newline',
       '--no-playlist',
       '--skip-download',
+      '--no-check-formats',
+      if (_extractorCachePath != null) ...['--cache-dir', _extractorCachePath!],
+      if (_pluginDirPath != null) ...['--plugin-dirs', _pluginDirPath!],
       '--retries',
       '4',
       '--extractor-retries',
@@ -580,6 +565,9 @@ class YtdlpService implements YtdlpToolService {
       '--newline',
       '--no-playlist',
       '--skip-download',
+      '--no-check-formats',
+      if (_extractorCachePath != null) ...['--cache-dir', _extractorCachePath!],
+      if (_pluginDirPath != null) ...['--plugin-dirs', _pluginDirPath!],
       '--retries',
       '4',
       '--extractor-retries',
@@ -605,14 +593,22 @@ class YtdlpService implements YtdlpToolService {
     return args;
   }
 
-  // Active process for cancellation support
+  /// Active process for cancellation support
   Process? _activeVideoProcess;
   Process? _activePlaylistProcess;
   int _videoFetchGen = 0;
+  int _videoCancelGen = 0;
+  // H29: set while cancelFetch is killing an in-flight playlist so the
+  // non-zero exit is reported as Cancelled, not a hard failure.
+  bool _playlistCancelRequested = false;
 
   @override
   Future<void> cancelFetch() async {
+    _videoCancelGen++;
     _videoFetchGen++;
+    _playlistCancelRequested = true;
+    _videoCache.clearInFlight();
+    _playlistCache.clearInFlight();
     final vProc = _activeVideoProcess;
     final pProc = _activePlaylistProcess;
     _activeVideoProcess = null;
@@ -630,23 +626,49 @@ class YtdlpService implements YtdlpToolService {
     LoggingService().info('Fetch cancelled by user', component: 'YtdlpService');
   }
 
+  /// Returns true when a non-expired cached [VideoInfo] exists for [url]
+  /// under the current authentication context.
+  @override
+  bool hasCachedVideoInfo(String url) =>
+      _videoCache.hasValid(_buildVideoInfoCacheKey(url));
+
   /// Fetch video information from URL with retry logic for authentication
   /// VPN-resilient: per-attempt 45s, overall 120s, retries without cookies & ipv4 fallback
+  @override
   Future<VideoInfo> getVideoInfo(
     String url, {
     Function(String status)? onProgress,
   }) async {
+    final cancelGen = _videoCancelGen;
     if (!_isInitialized) await initialize();
+    if (cancelGen != _videoCancelGen) throw YtdlpException('Cancelled');
+    if (_extractorCachePath == null) await _ensureExtractorCacheAndPlugin();
+    if (cancelGen != _videoCancelGen) throw YtdlpException('Cancelled');
 
     final cacheKey = _buildVideoInfoCacheKey(url);
-    final cachedInfo = _videoInfoCache[cacheKey];
+    final cachedInfo = _videoCache.get(cacheKey);
     if (cachedInfo != null) {
-      onProgress?.call('Using cached video metadata...');
-      _videoInfoCache.remove(cacheKey);
-      _videoInfoCache[cacheKey] = cachedInfo;
+      onProgress?.call('Using saved video details...');
       return cachedInfo;
     }
 
+    final existingInFlight = _videoCache.getInFlight(cacheKey);
+    if (existingInFlight != null) {
+      onProgress?.call('Finding video details and available formats...');
+      return existingInFlight;
+    }
+
+    return _videoCache.trackInFlight(
+      cacheKey,
+      _fetchVideoInfoUncached(url, cacheKey, onProgress: onProgress),
+    );
+  }
+
+  Future<VideoInfo> _fetchVideoInfoUncached(
+    String url,
+    String cacheKey, {
+    Function(String status)? onProgress,
+  }) async {
     // Cancellation: bump generation, kill previous process
     final myGen = ++_videoFetchGen;
     try {
@@ -656,23 +678,35 @@ class YtdlpService implements YtdlpToolService {
       _activeVideoProcess?.kill();
     } catch (_) {}
 
-    onProgress?.call('Connecting...');
-    onProgress?.call('Fetching video metadata...');
+    onProgress?.call('Finding video details and available formats...');
 
     final stopwatch = Stopwatch()..start();
+    // Overall budget still allows the full resilient chain (fast → patient →
+    // auth/cookie/VPN fallbacks) without the provider giving up first.
     const overallTimeout = Duration(seconds: 120);
-    const perAttemptTimeout = Duration(seconds: 45);
+    const fastAttemptTimeout = Duration(seconds: 18);
+    const patientAttemptTimeout = Duration(seconds: 45);
     Duration remainingOverall() {
       final r = overallTimeout - stopwatch.elapsed;
       return r.isNegative ? Duration.zero : r;
     }
 
     // Helper to run args with remaining-aware timeout + active process tracking
-    Future<ProcessResult> runTracked(List<String> args, String timeoutMsg) async {
+    Future<ProcessResult> runTracked(
+      List<String> args,
+      String timeoutMsg, {
+      Duration perAttemptTimeout = patientAttemptTimeout,
+    }) async {
       if (myGen != _videoFetchGen) throw YtdlpException('Cancelled');
       final effTimeout = remainingOverall();
-      if (effTimeout.inSeconds < 5) throw YtdlpException('Fetch timed out — VPN may be slowing connection, try again or disable VPN.');
-      final timeout = effTimeout < perAttemptTimeout ? effTimeout : perAttemptTimeout;
+      if (effTimeout.inSeconds < 5) {
+        throw YtdlpException(
+          'Fetch timed out — VPN may be slowing connection, try again or disable VPN.',
+        );
+      }
+      final timeout = effTimeout < perAttemptTimeout
+          ? effTimeout
+          : perAttemptTimeout;
       LoggingService().debug(
         'Executing info fetch: $_ytdlpPath ${args.join(' ')} (timeout ${timeout.inSeconds}s)',
         component: 'YtdlpService',
@@ -687,7 +721,8 @@ class YtdlpService implements YtdlpToolService {
         return result;
       } on YtdlpException catch (e) {
         // Enrich timeout / VPN errors with friendly tip
-        if (e.message.toLowerCase().contains('timed out') || _isVpnNetworkError(e.message)) {
+        if (e.message.toLowerCase().contains('timed out') ||
+            _isVpnNetworkError(e.message)) {
           throw YtdlpException(_vpnFriendlyMessage(e.message));
         }
         rethrow;
@@ -697,21 +732,87 @@ class YtdlpService implements YtdlpToolService {
     ProcessResult? result;
     String lastError = '';
 
-    // ── Attempt 1: full args (with cookies) ───────────────────────────────
+    // ── Attempt 1: FAST lean args ─────────────────────────────────────────
+    // Short socket timeout + almost no in-process retries. On a healthy
+    // network this is the common path and finishes in ~1–3s instead of
+    // waiting out yt-dlp's 4×30s retry ladder. Content errors (private,
+    // unavailable) fail immediately and skip the patient retry.
     try {
       result = await runTracked(
-        _buildVideoInfoArgs(url),
-        'yt-dlp timed out fetching video info (45 s). VPN may be slowing connection, try again or disable VPN.',
+        _buildVideoInfoArgs(url, fast: true),
+        'yt-dlp timed out fetching video info. Retrying with longer timeouts...',
+        perAttemptTimeout: fastAttemptTimeout,
       );
       if (result.exitCode == 0) {
-        return _parseAndCacheVideoInfo(result.stdout as String, cacheKey, onProgress);
+        return await _parseAndCacheVideoInfo(
+          result.stdout as String,
+          cacheKey,
+          onProgress,
+        );
       }
       lastError = (result.stderr as String).trim();
-      LoggingService().warning('Attempt 1 failed: $lastError', component: 'YtdlpService');
+      LoggingService().warning(
+        'Attempt 1 (fast) failed: $lastError',
+        component: 'YtdlpService',
+      );
     } on YtdlpException catch (e) {
       lastError = e.message;
       if (e.message.contains('Cancelled')) rethrow;
-      // fall through to retry logic (VPN/auth handled below)
+      // fall through — timeouts / VPN / auth handled below
+    }
+
+    // Content-class errors will not improve with more patient retries.
+    final isContentError =
+        lastError.isNotEmpty &&
+        (lastError.toLowerCase().contains('video unavailable') ||
+            lastError.toLowerCase().contains('private video') ||
+            lastError.toLowerCase().contains('has been removed') ||
+            lastError.toLowerCase().contains('not available') ||
+            lastError.toLowerCase().contains('members-only') ||
+            lastError.toLowerCase().contains('age-restricted') ||
+            lastError.toLowerCase().contains('http error 404') ||
+            lastError.toLowerCase().contains('http error 410'));
+
+    // ── Attempt 2: PATIENT full retries (only on timeout/network) ─────────
+    // Restores the old VPN-friendly ladder when the fast pass hit a slow
+    // link or flaky socket. Skipped for content errors and auth (auth has
+    // its own specialized fallbacks below).
+    final needsPatientRetry =
+        !isContentError &&
+        lastError.isNotEmpty &&
+        (_isVpnNetworkError(lastError) ||
+            lastError.toLowerCase().contains('timed out') ||
+            lastError.toLowerCase().contains('timeout'));
+    if (needsPatientRetry) {
+      if (remainingOverall().inSeconds < 5) {
+        throw YtdlpException(_vpnFriendlyMessage(lastError));
+      }
+      onProgress?.call('Connection is slow. Trying again...');
+      LoggingService().info(
+        'Retrying getVideoInfo with patient timeouts due to: $lastError',
+        component: 'YtdlpService',
+      );
+      try {
+        result = await runTracked(
+          _buildVideoInfoArgs(url, fast: false),
+          'yt-dlp timed out fetching video info (45 s). VPN may be slowing connection, try again or disable VPN.',
+        );
+        if (result.exitCode == 0) {
+          return await _parseAndCacheVideoInfo(
+            result.stdout as String,
+            cacheKey,
+            onProgress,
+          );
+        }
+        lastError = (result.stderr as String).trim();
+        LoggingService().warning(
+          'Attempt 2 (patient) failed: $lastError',
+          component: 'YtdlpService',
+        );
+      } on YtdlpException catch (e) {
+        if (e.message.contains('Cancelled')) rethrow;
+        lastError = e.message;
+      }
     }
 
     // Early auth check on lastError — if it's clearly auth, try player_client fallback before VPN fallback
@@ -719,8 +820,9 @@ class YtdlpService implements YtdlpToolService {
     if (lastError.isNotEmpty && UrlValidator.isYouTubeUrl(url)) {
       final authError = checkAuthenticationErrors(lastError);
       if (authError != null) {
-        if (lastError.contains('Sign in to confirm you') || lastError.contains('bot')) {
-          onProgress?.call('Retrying with alternative player client...');
+        if (lastError.contains('Sign in to confirm you') ||
+            lastError.contains('bot')) {
+          onProgress?.call('Trying another way to access the video...');
           try {
             final retryArgs = <String>[
               '--ignore-config',
@@ -737,11 +839,19 @@ class YtdlpService implements YtdlpToolService {
               '--extractor-args',
               'youtube:player_client=web,mweb,android,ios;player-skip=webpage,configs',
               '--dump-single-json',
+              '--',
               _validateUrl(url),
             ];
-            final r2 = await runTracked(retryArgs, 'yt-dlp auth retry timed out (45 s).');
+            final r2 = await runTracked(
+              retryArgs,
+              'yt-dlp auth retry timed out (45 s).',
+            );
             if (r2.exitCode == 0) {
-              return _parseAndCacheVideoInfo(r2.stdout as String, cacheKey, onProgress);
+              return await _parseAndCacheVideoInfo(
+                r2.stdout as String,
+                cacheKey,
+                onProgress,
+              );
             }
             lastError = (r2.stderr as String).trim();
           } catch (e) {
@@ -750,18 +860,23 @@ class YtdlpService implements YtdlpToolService {
         }
         // If still auth, don't throw yet — try VPN fallback which may bypass bot check via android client
         // but if overall time is low, throw
-        if (remainingOverall().inSeconds < 10 && _isVpnNetworkError(lastError)) {
+        if (remainingOverall().inSeconds < 10 &&
+            _isVpnNetworkError(lastError)) {
           throw YtdlpException(_vpnFriendlyMessage(lastError));
         }
         // For pure auth without network hint, throw but with VPN tip if cookies were involved
-        if (!_isVpnNetworkError(lastError) && !_isCookieRelatedError(lastError)) {
+        if (!_isVpnNetworkError(lastError) &&
+            !_isCookieRelatedError(lastError)) {
           // still try cookie-stripped retry before giving up (below)
         }
       }
     }
 
     // ── Determine if we should retry without cookies / VPN fallback ──────
-    final shouldRetryWithoutCookies = lastError.isNotEmpty &&
+    // M6: only strip cookies for cookie/VPN-class errors. A simple
+    // "video unavailable" must not double latency with a pointless retry.
+    final shouldRetryWithoutCookies =
+        lastError.isNotEmpty &&
         (_isVpnNetworkError(lastError) ||
             _isCookieRelatedError(lastError) ||
             lastError.toLowerCase().contains('timed out') ||
@@ -770,12 +885,23 @@ class YtdlpService implements YtdlpToolService {
             (isUsingCookies && _isVpnNetworkError(lastError)));
 
     // ── Attempt 2: without cookies (fixes LevelDB lock behind VPN, DPAPI) ─
-    if (shouldRetryWithoutCookies || (isUsingCookies && lastError.isNotEmpty)) {
+    // M6: do NOT retry without cookies on every error just because cookies
+    // are enabled — only for cookie/VPN-class failures.
+    if (shouldRetryWithoutCookies) {
       if (remainingOverall().inSeconds < 5) {
-        throw YtdlpException(_vpnFriendlyMessage(lastError.isEmpty ? 'Fetch timed out' : lastError));
+        throw YtdlpException(
+          _vpnFriendlyMessage(
+            lastError.isEmpty ? 'Fetch timed out' : lastError,
+          ),
+        );
       }
-      onProgress?.call('Retrying without browser cookies (VPN/DPAPI fallback)...');
-      LoggingService().info('Retrying getVideoInfo without cookies due to: $lastError', component: 'YtdlpService');
+      onProgress?.call(
+        'Trying again without browser cookies...',
+      );
+      LoggingService().info(
+        'Retrying getVideoInfo without cookies due to: $lastError',
+        component: 'YtdlpService',
+      );
       try {
         final noCookieArgs = _buildVideoInfoArgsWithoutCookies(url);
         result = await runTracked(
@@ -783,10 +909,17 @@ class YtdlpService implements YtdlpToolService {
           'yt-dlp retry (no cookies) timed out (45 s). VPN may be slowing connection.',
         );
         if (result.exitCode == 0) {
-          return _parseAndCacheVideoInfo(result.stdout as String, cacheKey, onProgress);
+          return await _parseAndCacheVideoInfo(
+            result.stdout as String,
+            cacheKey,
+            onProgress,
+          );
         }
         lastError = (result.stderr as String).trim();
-        LoggingService().warning('Attempt 2 (no cookies) failed: $lastError', component: 'YtdlpService');
+        LoggingService().warning(
+          'Attempt 2 (no cookies) failed: $lastError',
+          component: 'YtdlpService',
+        );
       } on YtdlpException catch (e) {
         if (e.message.contains('Cancelled')) rethrow;
         lastError = e.message;
@@ -794,12 +927,19 @@ class YtdlpService implements YtdlpToolService {
     }
 
     // ── Attempt 3: VPN fallback — force-ipv4 + android player client ─────
-    if (lastError.isNotEmpty && (_isVpnNetworkError(lastError) || lastError.toLowerCase().contains('timed out'))) {
+    if (lastError.isNotEmpty &&
+        (_isVpnNetworkError(lastError) ||
+            lastError.toLowerCase().contains('timed out'))) {
       if (remainingOverall().inSeconds < 5) {
         throw YtdlpException(_vpnFriendlyMessage(lastError));
       }
-      onProgress?.call('Retrying with VPN-tolerant settings (IPv4 + Android client)...');
-      LoggingService().info('Retrying getVideoInfo with VPN fallback due to: $lastError', component: 'YtdlpService');
+      onProgress?.call(
+        'Trying different connection settings...',
+      );
+      LoggingService().info(
+        'Retrying getVideoInfo with VPN fallback due to: $lastError',
+        component: 'YtdlpService',
+      );
       try {
         final vpnArgs = _buildVpnFallbackArgs(url);
         result = await runTracked(
@@ -807,7 +947,11 @@ class YtdlpService implements YtdlpToolService {
           'yt-dlp VPN fallback timed out (45 s). Try disabling VPN.',
         );
         if (result.exitCode == 0) {
-          return _parseAndCacheVideoInfo(result.stdout as String, cacheKey, onProgress);
+          return await _parseAndCacheVideoInfo(
+            result.stdout as String,
+            cacheKey,
+            onProgress,
+          );
         }
         lastError = (result.stderr as String).trim();
       } on YtdlpException catch (e) {
@@ -817,8 +961,11 @@ class YtdlpService implements YtdlpToolService {
     }
 
     // ── Final DPAPI fallback if not already tried and error matches ──────
-    if (lastError.isNotEmpty && (lastError.contains('DPAPI') || lastError.contains('Failed to decrypt')) && _cookieBrowser != null) {
-      onProgress?.call('Retrying without browser cookies...');
+    if (lastError.isNotEmpty &&
+        (lastError.contains('DPAPI') ||
+            lastError.contains('Failed to decrypt')) &&
+        _cookieBrowser != null) {
+      onProgress?.call('Trying again without browser cookies...');
       try {
         final argsWithoutBrowser = <String>[
           '--ignore-config',
@@ -832,11 +979,19 @@ class YtdlpService implements YtdlpToolService {
             _cookiePath!,
           ],
           '--dump-single-json',
+          '--',
           _validateUrl(url),
         ];
-        result = await runTracked(argsWithoutBrowser, 'yt-dlp retry timed out (45 s).');
+        result = await runTracked(
+          argsWithoutBrowser,
+          'yt-dlp retry timed out (45 s).',
+        );
         if (result.exitCode == 0) {
-          return _parseAndCacheVideoInfo(result.stdout as String, cacheKey, onProgress);
+          return await _parseAndCacheVideoInfo(
+            result.stdout as String,
+            cacheKey,
+            onProgress,
+          );
         }
         final retryError = (result.stderr as String).trim();
         throw YtdlpException(
@@ -849,42 +1004,26 @@ class YtdlpService implements YtdlpToolService {
 
     // ── All attempts exhausted ───────────────────────────────────────────
     final finalErr = lastError.isEmpty ? 'Unknown error' : lastError;
-    if (_isVpnNetworkError(finalErr) || finalErr.toLowerCase().contains('timed out')) {
-      throw YtdlpException(_vpnFriendlyMessage('Failed to fetch video info: $finalErr'));
+    if (_isVpnNetworkError(finalErr) ||
+        finalErr.toLowerCase().contains('timed out')) {
+      throw YtdlpException(
+        _vpnFriendlyMessage('Failed to fetch video info: $finalErr'),
+      );
     }
     final authErr = checkAuthenticationErrors(finalErr);
     if (authErr != null) throw YtdlpException(authErr);
     throw YtdlpException('Failed to fetch video info: $finalErr');
   }
 
-  VideoInfo _parseAndCacheVideoInfo(String stdout, String cacheKey, Function(String status)? onProgress) {
-    onProgress?.call('Processing video formats...');
-    final trimmed = stdout.trim();
-    if (trimmed.isEmpty) {
-      throw YtdlpException('Failed to fetch video info: Empty output from yt-dlp');
-    }
-    final lines = trimmed.split('\n').where((l) => l.trim().isNotEmpty).toList();
-    if (lines.isEmpty) {
-      throw YtdlpException('Failed to fetch video info: No valid JSON lines in output');
-    }
-    String? jsonLine;
-    for (final line in lines) {
-      final t = line.trim();
-      if (t.startsWith('{')) {
-        jsonLine = t;
-        break;
-      }
-    }
-    if (jsonLine == null) {
-      throw YtdlpException('Failed to fetch video info: No JSON object found in output');
-    }
-    final json = jsonDecode(jsonLine) as Map<String, dynamic>;
-    final info = VideoInfo.fromJson(json);
-    if (_videoInfoCache.length >= _maxCacheSize) {
-      _videoInfoCache.remove(_videoInfoCache.keys.first);
-    }
-    _videoInfoCache[cacheKey] = info;
-    _notificationService?.show(title: 'Fetch Complete', body: info.title);
+  Future<VideoInfo> _parseAndCacheVideoInfo(
+    String stdout,
+    String cacheKey,
+    Function(String status)? onProgress,
+  ) async {
+    onProgress?.call('Preparing available formats...');
+    final info = await compute(_parseVideoInfoIsolate, stdout);
+    _videoCache.put(cacheKey, info);
+    // M5: do not spam a system notification for every routine metadata fetch.
     return info;
   }
 
@@ -896,22 +1035,46 @@ class YtdlpService implements YtdlpToolService {
     }
   }
 
-  // VPN-friendly defaults: longer socket timeout, more retries, retry sleep
-  List<String> _buildVideoInfoArgs(String url) {
+  /// Builds yt-dlp args for a metadata dump.
+  ///
+  /// [fast]: lean flags for the happy path — short socket timeout, almost no
+  /// in-process retries, no retry-sleep. A healthy network finishes in ~1–3s.
+  /// Patient mode restores the VPN-friendly ladder used when the fast pass
+  /// hits a timeout or network error.
+  @visibleForTesting
+  List<String> buildVideoInfoArgsForTest(String url, {bool fast = true}) =>
+      _buildVideoInfoArgs(url, fast: fast);
+
+  List<String> _buildVideoInfoArgs(String url, {bool fast = true}) {
     final args = <String>[
       '--ignore-config',
       '--newline',
       '--no-playlist',
       '--skip-download',
-      '--retries',
-      '4',
-      '--extractor-retries',
-      '3',
-      '--socket-timeout',
-      '30',
-      '--retry-sleep',
-      'linear=1:3',
+      '--no-check-formats',
+      if (_extractorCachePath != null) ...['--cache-dir', _extractorCachePath!],
+      if (_pluginDirPath != null) ...['--plugin-dirs', _pluginDirPath!],
+      if (fast) ...[
+        '--force-ipv4',
+        '--retries',
+        '1',
+        '--extractor-retries',
+        '1',
+        '--socket-timeout',
+        '8',
+      ] else ...[
+        '--retries',
+        '4',
+        '--extractor-retries',
+        '3',
+        '--socket-timeout',
+        '30',
+        '--retry-sleep',
+        'linear=1:3',
+      ],
       '--no-warnings',
+      // Let yt-dlp choose its maintained clients for the current YouTube API.
+      // Pinning android/web can succeed with only the 360p progressive stream.
       '--dump-single-json',
     ];
 
@@ -919,7 +1082,7 @@ class YtdlpService implements YtdlpToolService {
       args.addAll(['--ffmpeg-location', _ffmpegPath!]);
     }
 
-    if (_userAgent != null) {
+    if (_userAgent != null && !_usesBrowserCookieSource) {
       args.addAll(['--user-agent', _userAgent!]);
     }
 
@@ -939,7 +1102,7 @@ class YtdlpService implements YtdlpToolService {
 
   String _buildVideoInfoCacheKey(String url) {
     return [
-      url.trim(),
+      UrlValidator.normalizeVideoUrl(url),
       _enableCookies.toString(),
       _cookiePath ?? '',
       _cookieBrowser ?? '',
@@ -962,7 +1125,12 @@ class YtdlpService implements YtdlpToolService {
     Duration timeout, {
     String? timeoutMessage,
   }) async {
-    return _runWithTimeoutTracked(args, timeout, timeoutMessage: timeoutMessage, myGen: null);
+    return _runWithTimeoutTracked(
+      args,
+      timeout,
+      timeoutMessage: timeoutMessage,
+      myGen: null,
+    );
   }
 
   Future<ProcessResult> _runWithTimeoutTracked(
@@ -980,8 +1148,12 @@ class YtdlpService implements YtdlpToolService {
     final stdoutBuffer = StringBuffer();
     final stderrBuffer = StringBuffer();
 
-    final stdoutSub = process.stdout.transform(utf8.decoder).listen(stdoutBuffer.write);
-    final stderrSub = process.stderr.transform(utf8.decoder).listen(stderrBuffer.write);
+    final stdoutSub = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(stdoutBuffer.write);
+    final stderrSub = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(stderrBuffer.write);
 
     int exitCode;
     try {
@@ -1018,11 +1190,14 @@ class YtdlpService implements YtdlpToolService {
       final msg = e.message;
       if (msg != null && msg.isNotEmpty) {
         // Ensure VPN hint if not already present
-        final enriched = msg.toLowerCase().contains('vpn') ? msg : '$msg\n\nTip: VPN may be slowing connection, try again or disable VPN.';
+        final enriched = msg.toLowerCase().contains('vpn')
+            ? msg
+            : '$msg\n\nTip: VPN may be slowing connection, try again or disable VPN.';
         throw YtdlpException(enriched);
       }
       throw YtdlpException(
-        timeoutMessage ?? 'yt-dlp timed out after ${timeout.inSeconds}s. VPN may be slowing connection.',
+        timeoutMessage ??
+            'yt-dlp timed out after ${timeout.inSeconds}s. VPN may be slowing connection.',
       );
     }
 
@@ -1030,10 +1205,7 @@ class YtdlpService implements YtdlpToolService {
       await Future.wait<void>([
         stdoutSub.asFuture<void>(),
         stderrSub.asFuture<void>(),
-      ]).timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () => [],
-      );
+      ]).timeout(const Duration(milliseconds: 500), onTimeout: () => []);
     } catch (_) {}
     if (myGen != null && myGen == _videoFetchGen) _activeVideoProcess = null;
 
@@ -1045,45 +1217,42 @@ class YtdlpService implements YtdlpToolService {
     );
   }
 
-  List<String> _buildPlaylistArgs(String url, {bool stripCookies = false, bool vpnFallback = false}) {
-    final base = _buildCommonArgs();
-    base.remove('--no-playlist');
-    if (stripCookies) {
-      base.removeWhere((e) => e == '--cookies' || e == '--cookies-from-browser');
-      // also remove the value following those flags if present
-      // _buildCommonArgs builds cookies as two entries; we need to strip pattern.
-      // Rebuild clean without cookies.
-      final clean = <String>[
-        '--newline',
-        '--retries',
-        '5',
-        '--fragment-retries',
-        '5',
-        '--file-access-retries',
-        '3',
-        '--extractor-retries',
-        '3',
-        '--socket-timeout',
-        '30',
-        '--retry-sleep',
-        'linear=1:3',
-        '--concurrent-fragments',
-        '16',
-        '--buffer-size',
-        '16K',
-        '--http-chunk-size',
-        '10M',
-        '--no-warnings',
-      ];
-      if (_ffmpegPath != null && _ffmpegPath != 'ffmpeg') clean.addAll(['--ffmpeg-location', _ffmpegPath!]);
-      if (_userAgent != null) clean.addAll(['--user-agent', _userAgent!]);
-      if (vpnFallback) clean.add('--force-ipv4');
-      clean.addAll(['--flat-playlist', '--extractor-args', 'youtubetab:skip=authcheck', '--dump-json', '--', _validateUrl(url)]);
-      return clean;
-    }
-    if (vpnFallback) base.add('--force-ipv4');
-    base.addAll([
+  List<String> _buildPlaylistArgs(
+    String url, {
+    bool stripCookies = false,
+    bool vpnFallback = false,
+    String? playlistItems,
+  }) {
+    final base = <String>[
+      '--ignore-config',
+      '--newline',
+      '--no-warnings',
       '--flat-playlist',
+      '--retries',
+      '3',
+      '--extractor-retries',
+      '3',
+      '--socket-timeout',
+      '15',
+    ];
+    if (_ffmpegPath != null && _ffmpegPath != 'ffmpeg') {
+      base.addAll(['--ffmpeg-location', _ffmpegPath!]);
+    }
+    if (_userAgent != null) base.addAll(['--user-agent', _userAgent!]);
+    if (vpnFallback) base.add('--force-ipv4');
+    if (!stripCookies && _enableCookies) {
+      if (_webViewPath != null) {
+        base.addAll(['--cookies-from-browser', 'edge:$_webViewPath']);
+      } else if (_cookiePath != null && File(_cookiePath!).existsSync()) {
+        base.addAll(['--cookies', _cookiePath!]);
+      } else if (_cookieBrowser != null && _cookieBrowser != 'none') {
+        base.addAll(['--cookies-from-browser', _cookieBrowser!.toLowerCase()]);
+      }
+    }
+    if (playlistItems != null && playlistItems.trim().isNotEmpty) {
+      base.addAll(['--playlist-items', playlistItems.trim()]);
+    }
+    base.addAll([
       '--extractor-args',
       'youtubetab:skip=authcheck',
       '--dump-json',
@@ -1094,12 +1263,30 @@ class YtdlpService implements YtdlpToolService {
   }
 
   /// Fetch playlist information from URL — VPN resilient
+  @override
   Future<PlaylistInfo> getPlaylistInfo(
     String url, {
+    String? playlistItems,
     Function(String status)? onProgress,
   }) async {
     if (!_isInitialized) await initialize();
+    if (_extractorCachePath == null) await _ensureExtractorCacheAndPlugin();
 
+    final cacheKey =
+        '${_buildVideoInfoCacheKey(url)}|items=${playlistItems?.trim() ?? ''}';
+    final cached = _playlistCache.get(cacheKey);
+    if (cached != null) {
+      onProgress?.call('Using cached playlist metadata...');
+      return cached;
+    }
+
+    final existingInFlight = _playlistCache.getInFlight(cacheKey);
+    if (existingInFlight != null) {
+      onProgress?.call('Fetching playlist metadata...');
+      return existingInFlight;
+    }
+
+    _playlistCancelRequested = false;
     onProgress?.call('Connecting...');
 
     Future<PlaylistInfo> runWithArgs(List<String> args) async {
@@ -1118,7 +1305,7 @@ class YtdlpService implements YtdlpToolService {
       int? expectedCount;
 
       final stdoutFuture = process.stdout
-          .transform(systemEncoding.decoder)
+          .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
           .listen((line) {
             if (line.trim().isEmpty) return;
@@ -1127,13 +1314,21 @@ class YtdlpService implements YtdlpToolService {
               if (json['_type'] == 'playlist') {
                 playlistMetadata = json;
                 playlistTitle = json['title'] as String?;
-                expectedCount = (json['playlist_count'] as int?) ?? (json['n_entries'] as int?);
-                if (playlistTitle != null) onProgress?.call('Found playlist: $playlistTitle');
+                expectedCount =
+                    (json['playlist_count'] as int?) ??
+                    (json['n_entries'] as int?);
+                if (playlistTitle != null) {
+                  onProgress?.call('Found playlist: $playlistTitle');
+                }
               } else {
                 final video = PlaylistVideoItem.fromJson(json);
                 videos.add(video);
-                final videoTitle = video.title.length > 40 ? '${video.title.substring(0, 40)}...' : video.title;
-                final countStr = expectedCount != null ? '${videos.length}/$expectedCount' : '${videos.length}';
+                final videoTitle = video.title.length > 40
+                    ? '${video.title.substring(0, 40)}...'
+                    : video.title;
+                final countStr = expectedCount != null
+                    ? '${videos.length}/$expectedCount'
+                    : '${videos.length}';
                 onProgress?.call('Loading video $countStr: $videoTitle');
               }
             } catch (e) {
@@ -1145,17 +1340,24 @@ class YtdlpService implements YtdlpToolService {
           })
           .asFuture();
 
-      final stderrFuture = process.stderr.transform(const SystemEncoding().decoder).listen((data) {
-        stderrBuffer.write(data);
-      }).asFuture();
+      final stderrFuture = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen((data) {
+            stderrBuffer.write(data);
+          })
+          .asFuture();
 
       int exitCode;
       try {
         exitCode = await process.exitCode.timeout(
           const Duration(minutes: 6),
           onTimeout: () {
-            try { process.kill(ProcessSignal.sigkill); } catch (_) {}
-            throw YtdlpException('Playlist fetch timed out (6 min). VPN may be slowing connection or playlist may be too large.');
+            try {
+              process.kill(ProcessSignal.sigkill);
+            } catch (_) {}
+            throw YtdlpException(
+              'Playlist fetch timed out (6 min). VPN may be slowing connection or playlist may be too large.',
+            );
           },
         );
       } on YtdlpException {
@@ -1163,22 +1365,34 @@ class YtdlpService implements YtdlpToolService {
         rethrow;
       } catch (e) {
         _activePlaylistProcess = null;
+        if (_playlistCancelRequested) {
+          throw YtdlpCancelledException('Playlist fetch cancelled');
+        }
         throw YtdlpException(_vpnFriendlyMessage(e.toString()));
       }
       try {
-        await Future.wait<void>([stdoutFuture, stderrFuture]).timeout(
-          const Duration(milliseconds: 500),
-          onTimeout: () => [],
-        );
+        await Future.wait<void>([
+          stdoutFuture,
+          stderrFuture,
+        ]).timeout(const Duration(milliseconds: 500), onTimeout: () => []);
       } catch (_) {}
       _activePlaylistProcess = null;
 
       if (exitCode != 0) {
+        // H29: a user cancel kills the process → non-zero exit. Report Cancelled
+        // so providers can swallow it instead of showing a hard error.
+        if (_playlistCancelRequested) {
+          throw YtdlpCancelledException('Playlist fetch cancelled');
+        }
         final error = stderrBuffer.toString().trim();
         final authError = checkAuthenticationErrors(error);
         if (authError != null) throw YtdlpException(authError);
-        if (_isVpnNetworkError(error) || _isCookieRelatedError(error) || error.toLowerCase().contains('timed out')) {
-          throw YtdlpException(_vpnFriendlyMessage('Failed to fetch playlist info: $error'));
+        if (_isVpnNetworkError(error) ||
+            _isCookieRelatedError(error) ||
+            error.toLowerCase().contains('timed out')) {
+          throw YtdlpException(
+            _vpnFriendlyMessage('Failed to fetch playlist info: $error'),
+          );
         }
         throw YtdlpException('Failed to fetch playlist info: $error');
       }
@@ -1190,39 +1404,115 @@ class YtdlpService implements YtdlpToolService {
       final info = PlaylistInfo(
         id: playlistMetadata?['id'] ?? '',
         title: playlistMetadata?['title'] ?? 'Playlist',
-        uploader: playlistMetadata?['uploader'] ?? playlistMetadata?['uploader_id'] ?? 'Unknown',
+        uploader:
+            playlistMetadata?['uploader'] ??
+            playlistMetadata?['uploader_id'] ??
+            'Unknown',
         description: playlistMetadata?['description'],
         videoCount: videos.length,
         videos: videos,
       );
-      _notificationService?.show(title: 'Playlist Fetched', body: '${info.title} (${info.videoCount} videos)');
       return info;
     }
 
-    // Attempt 1: normal
-    try {
-      return await runWithArgs(_buildPlaylistArgs(url));
-    } on YtdlpException catch (e) {
-      final msg = e.message;
-      final isVpn = _isVpnNetworkError(msg) || msg.toLowerCase().contains('timed out');
-      final isCookie = _isCookieRelatedError(msg);
-      if (isVpn || isCookie) {
-        LoggingService().warning('Playlist fetch failed ($msg), retrying without cookies/VPN fallback', component: 'YtdlpService');
-        onProgress?.call('Retrying without browser cookies (VPN fallback)...');
-        try {
-          return await runWithArgs(_buildPlaylistArgs(url, stripCookies: true));
-        } catch (e2) {
-          if (_isVpnNetworkError(e2.toString())) {
-            onProgress?.call('Retrying with VPN-tolerant settings...');
-            try {
-              return await runWithArgs(_buildPlaylistArgs(url, stripCookies: true, vpnFallback: true));
-            } catch (_) {}
+    return _playlistCache.trackInFlight(cacheKey, () async {
+      PlaylistInfo info;
+      // Attempt 1: normal
+      try {
+        info = await runWithArgs(
+          _buildPlaylistArgs(url, playlistItems: playlistItems),
+        );
+      } on YtdlpException catch (e) {
+        final msg = e.message;
+        final isVpn =
+            _isVpnNetworkError(msg) || msg.toLowerCase().contains('timed out');
+        final isCookie = _isCookieRelatedError(msg);
+        if (isVpn || isCookie) {
+          LoggingService().warning(
+            'Playlist fetch failed ($msg), retrying without cookies/VPN fallback',
+            component: 'YtdlpService',
+          );
+          onProgress?.call(
+            'Retrying without browser cookies (VPN fallback)...',
+          );
+          try {
+            info = await runWithArgs(
+              _buildPlaylistArgs(
+                url,
+                stripCookies: true,
+                playlistItems: playlistItems,
+              ),
+            );
+          } catch (e2) {
+            if (_isVpnNetworkError(e2.toString())) {
+              onProgress?.call('Retrying with VPN-tolerant settings...');
+              info = await runWithArgs(
+                _buildPlaylistArgs(
+                  url,
+                  stripCookies: true,
+                  vpnFallback: true,
+                  playlistItems: playlistItems,
+                ),
+              );
+            } else {
+              rethrow;
+            }
           }
+        } else {
           rethrow;
         }
       }
-      rethrow;
+      _playlistCache.put(cacheKey, info);
+      return info;
+    }());
+  }
+
+  /// yt-dlp `ytsearchN:query` flat-playlist search.
+  /// Fallback when youtube_explode search fails (bot check / extractor break).
+  /// Returns a map shaped like `{entries: [...], _type: playlist}`.
+  @override
+  Future<Map<String, dynamic>> searchVideosRaw(
+    String query, {
+    int limit = 10,
+  }) async {
+    if (!_isInitialized) await initialize();
+    final n = limit.clamp(1, 25);
+    final args = <String>[
+      '--ignore-config',
+      '--flat-playlist',
+      '--no-warnings',
+      '--socket-timeout',
+      '15',
+      '--retries',
+      '5',
+      '-J',
+      '--',
+      'ytsearch$n:$query',
+    ];
+    if (_enableCookies && _cookiePath != null && _cookiePath!.isNotEmpty) {
+      args.insertAll(0, ['--cookies', _cookiePath!]);
     }
+    if (_userAgent != null) {
+      args.insertAll(0, ['--user-agent', _userAgent!]);
+    }
+
+    // H1: Process.run().timeout leaves the native yt-dlp running. Use
+    // Process.start + exitCode.timeout + kill via _runWithTimeoutTracked.
+    final result = await _runWithTimeoutTracked(
+      args,
+      const Duration(seconds: 60),
+      timeoutMessage:
+          'yt-dlp search timed out (60 s). VPN may be slowing connection.',
+    );
+    if (result.exitCode != 0) {
+      final err = (result.stderr as String).trim();
+      throw YtdlpException('yt-dlp search failed: $err');
+    }
+    final out = (result.stdout as String).trim();
+    if (out.isEmpty) {
+      throw YtdlpException('yt-dlp search returned empty output');
+    }
+    return jsonDecode(out) as Map<String, dynamic>;
   }
 
   /// Download video with specified format
@@ -1240,6 +1530,7 @@ class YtdlpService implements YtdlpToolService {
     bool embedSubtitles = false,
     bool sponsorBlock = false,
     String? archivePath,
+    String? mergeOutputFormat,
     Function(double progress, double speed, int eta)? onProgress,
   }) async {
     if (!_isInitialized) await initialize();
@@ -1250,20 +1541,25 @@ class YtdlpService implements YtdlpToolService {
     );
     args.addAll(['-o', outputPath]);
 
-    // Embed thumbnail and metadata (requires FFmpeg)
-    if (_ffmpegPath != null) {
-      if (embedThumbnail) args.add('--embed-thumbnail');
-      if (embedMetadata) args.add('--embed-metadata');
-    }
+    // Embed flags work with a system-PATH ffmpeg too. Gating them on a
+    // managed _ffmpegPath dropped thumbnail, metadata, and subtitle embed
+    // whenever the user had not downloaded a private copy.
+    if (embedThumbnail) args.add('--embed-thumbnail');
+    if (embedMetadata) args.add('--embed-metadata');
 
-    // Subtitles
+    // Subtitles. One --sub-langs list: repeating --sub-lang keeps only the last.
     if (subtitleLanguages != null && subtitleLanguages.isNotEmpty) {
       args.add('--write-subs');
-      if (embedSubtitles && _ffmpegPath != null) {
+      args.add('--write-auto-subs');
+      if (embedSubtitles) {
         args.add('--embed-subs');
       }
-      for (final lang in subtitleLanguages) {
-        args.addAll(['--sub-lang', lang]);
+      final langs = subtitleLanguages
+          .map((lang) => lang.trim())
+          .where((lang) => lang.isNotEmpty)
+          .join(',');
+      if (langs.isNotEmpty) {
+        args.addAll(['--sub-langs', langs]);
       }
     }
 
@@ -1276,7 +1572,7 @@ class YtdlpService implements YtdlpToolService {
         // Only force format if it's not a generic 'best' selection
         // to avoid redundant transcoding.
         if (audioFormatId != 'bestaudio' && audioFormatId != 'best') {
-           args.addAll(['-f', audioFormatId]);
+          args.addAll(['-f', audioFormatId]);
         }
       }
       args.addAll([
@@ -1288,11 +1584,13 @@ class YtdlpService implements YtdlpToolService {
       // Separate video and audio streams - strictly use selected formats
       args.addAll(['-f', '$formatId+$audioFormatId']);
 
-      // Ensure merge output format matches the destination extension if it's a standard container
-      final ext = p.extension(outputPath).replaceAll('.', '').toLowerCase();
-      if (ext.isNotEmpty &&
-          ['mp4', 'mkv', 'ogg', 'webm', 'flv'].contains(ext)) {
-        args.addAll(['--merge-output-format', ext]);
+      // H3: outputPath is an yt-dlp output TEMPLATE (`%(title)s [%(id)s].%(ext)s`),
+      // so p.extension() returns `.%(ext)s` and never matches a real container.
+      // Prefer an explicit mergeOutputFormat; otherwise default to mp4 (matches
+      // the preferred format ladder: bestvideo[ext=mp4]+bestaudio[ext=m4a]).
+      final container = _resolveMergeContainer(mergeOutputFormat, outputPath);
+      if (container != null) {
+        args.addAll(['--merge-output-format', container]);
       }
     } else if (formatId != null) {
       // Single format with fallback - skip if it's a live stream format (9x range)
@@ -1330,6 +1628,34 @@ class YtdlpService implements YtdlpToolService {
     return process;
   }
 
+  static const Set<String> _allowedMergeContainers = {
+    'mp4',
+    'mkv',
+    'ogg',
+    'webm',
+    'flv',
+  };
+
+  /// Resolve --merge-output-format for dual-stream downloads.
+  /// Explicit container wins; a concrete (non-template) extension is used next;
+  /// otherwise default to mp4 so the container matches the preferred ladder.
+  static String? _resolveMergeContainer(String? explicit, String outputPath) {
+    if (explicit != null &&
+        explicit.isNotEmpty &&
+        _allowedMergeContainers.contains(explicit.toLowerCase())) {
+      return explicit.toLowerCase();
+    }
+    final ext = p.extension(outputPath).replaceAll('.', '').toLowerCase();
+    if (ext.isNotEmpty &&
+        !ext.contains('%(') &&
+        _allowedMergeContainers.contains(ext)) {
+      return ext;
+    }
+    // Template path (default desktop flow): yt-dlp would otherwise pick its
+    // own default (often mkv). Force mp4 to match the mp4+m4a format ladder.
+    return 'mp4';
+  }
+
   /// Build common arguments for yt-dlp including cookies and ffmpeg location
   /// VPN-resilient: increased timeouts/retries, linear retry sleep
   List<String> _buildCommonArgs({
@@ -1339,6 +1665,8 @@ class YtdlpService implements YtdlpToolService {
     final args = <String>[
       '--newline',
       '--no-playlist',
+      if (_extractorCachePath != null) ...['--cache-dir', _extractorCachePath!],
+      if (_pluginDirPath != null) ...['--plugin-dirs', _pluginDirPath!],
       // Titles with | : * ? " < > \ break NTFS writes. yt-dlp replaces them
       // with underscores when this flag is set (e.g. "Axiom | Module_7").
       '--windows-filenames',
@@ -1367,13 +1695,15 @@ class YtdlpService implements YtdlpToolService {
       args.addAll(['--ffmpeg-location', _ffmpegPath!]);
     }
 
-    if (_userAgent != null) {
+    if (_userAgent != null && !_usesBrowserCookieSource) {
       args.addAll(['--user-agent', _userAgent!]);
     }
 
     // SponsorBlock
     if (sponsorBlock) {
-      args.add('--sponsorblock-remove');
+      // A bare --sponsorblock-remove consumes the next flag
+      // (--download-archive, --cookies, or -o) as its category.
+      args.addAll(['--sponsorblock-remove', 'all']);
     }
 
     // Download archive
@@ -1433,11 +1763,44 @@ class YtdlpService implements YtdlpToolService {
     return null;
   }
 
-  /// Parse progress from yt-dlp output line
-  static DownloadProgress? parseProgress(String line) {
+  static final RegExp _progressPercentRegex = RegExp(
+    r'\[download\]\s+(\d+(?:\.\d+)?)%',
+  );
+  static final RegExp _progressSpeedRegex = RegExp(
+    r'at\s+(\d+(?:\.\d+)?)\s*([KMG]?i?)B/s',
+    caseSensitive: false,
+  );
+  static final RegExp _progressEtaRegex = RegExp(
+    r'ETA\s+(?:(\d+):)?(\d+):(\d+)',
+  );
+
+  /// Parse progress from yt-dlp output line.
+  /// [audioOnly] disambiguates `.webm` destinations (Opus audio vs VP9 video).
+  static DownloadProgress? parseProgress(
+    String line, {
+    bool audioOnly = false,
+  }) {
     final lowerLine = line.toLowerCase();
 
     if (line.contains('[download] Destination:')) {
+      // M4: audio containers first. `.webm` is ambiguous — Opus audio and
+      // VP9 video both use it — so honor [audioOnly] when present.
+      if (audioOnly ||
+          lowerLine.contains('.m4a') ||
+          lowerLine.contains('.mp3') ||
+          lowerLine.contains('.opus') ||
+          lowerLine.contains('.aac') ||
+          lowerLine.contains('.flac') ||
+          lowerLine.contains('.wav') ||
+          lowerLine.contains('.ogg') ||
+          lowerLine.contains('.audio')) {
+        return DownloadProgress(
+          progress: 0,
+          speed: 0,
+          eta: 0,
+          status: DownloadStatus.downloadingAudio,
+        );
+      }
       if (lowerLine.contains('.mp4') ||
           lowerLine.contains('.mkv') ||
           lowerLine.contains('.webm')) {
@@ -1447,33 +1810,26 @@ class YtdlpService implements YtdlpToolService {
           eta: 0,
           status: DownloadStatus.downloadingVideo,
         );
-      } else if (lowerLine.contains('.m4a') ||
-          lowerLine.contains('.audio') ||
-          lowerLine.contains('.mp3') ||
-          lowerLine.contains('.opus')) {
-        return DownloadProgress(
-          progress: 0,
-          speed: 0,
-          eta: 0,
-          status: DownloadStatus.downloadingAudio,
-        );
       }
     }
 
-    if (line.contains('[download] 100%') || line.contains('has already been downloaded')) {
+    if (line.contains('[download] 100%') ||
+        line.contains('has already been downloaded')) {
       return DownloadProgress(progress: 1.0, eta: 0);
     }
 
-    final progressMatch = RegExp(
-      r'\[download\]\s+(\d+(?:\.\d+)?)%',
-    ).firstMatch(line);
+    final progressMatch = _progressPercentRegex.firstMatch(line);
 
     if (progressMatch == null) {
       if (lowerLine.contains('[merger]') ||
           lowerLine.contains('[ffmpeg]') ||
-          lowerLine.contains('merging formats into')) {
+          lowerLine.contains('[extractaudio]') ||
+          lowerLine.contains('[metadata]') ||
+          lowerLine.contains('[embedthumbnail]') ||
+          lowerLine.contains('merging formats into') ||
+          lowerLine.contains('deleting original file')) {
         return DownloadProgress(
-          progress: 1.0,
+          progress: 0.97,
           speed: 0,
           eta: 0,
           status: DownloadStatus.merging,
@@ -1484,11 +1840,8 @@ class YtdlpService implements YtdlpToolService {
     }
 
     final percent = double.parse(progressMatch.group(1)!) / 100;
-    final speedMatch = RegExp(
-      r'at\s+(\d+(?:\.\d+)?)\s*([KMG]?i?)B/s',
-      caseSensitive: false,
-    ).firstMatch(line);
-    final etaMatch = RegExp(r'ETA\s+(?:(\d+):)?(\d+):(\d+)').firstMatch(line);
+    final speedMatch = _progressSpeedRegex.firstMatch(line);
+    final etaMatch = _progressEtaRegex.firstMatch(line);
 
     double? speed;
     if (speedMatch != null) {
@@ -1497,9 +1850,9 @@ class YtdlpService implements YtdlpToolService {
       speed =
           parsedSpeed *
           switch (unit) {
-            'ki' => 1024,
-            'mi' => 1024 * 1024,
-            'gi' => 1024 * 1024 * 1024,
+            'k' || 'ki' => 1024,
+            'm' || 'mi' => 1024 * 1024,
+            'g' || 'gi' => 1024 * 1024 * 1024,
             _ => 1,
           };
     }
@@ -1682,7 +2035,10 @@ class YtdlpService implements YtdlpToolService {
         // Read first bytes to diagnose HTML error page vs binary
         String snippet = '';
         try {
-          final head = await tempFile.openRead(0, 500).transform(utf8.decoder).join();
+          final head = await tempFile
+              .openRead(0, 500)
+              .transform(utf8.decoder)
+              .join();
           snippet = head.substring(0, head.length > 200 ? 200 : head.length);
         } catch (_) {}
         throw Exception(
@@ -1709,7 +2065,10 @@ class YtdlpService implements YtdlpToolService {
         try {
           await currentFile.copy(backupPath);
         } catch (e) {
-          logger.warning('Backup copy failed (may be locked): $e', component: 'YtdlpService');
+          logger.warning(
+            'Backup copy failed (may be locked): $e',
+            component: 'YtdlpService',
+          );
         }
       }
 
@@ -1725,6 +2084,9 @@ class YtdlpService implements YtdlpToolService {
           }
         }
         await tempFile.copy(_ytdlpPath);
+        if (!PlatformUtils.isWindows) {
+          await Process.run('chmod', ['+x', _ytdlpPath]);
+        }
         // Clear version cache so next getVersion reads new binary
         _cachedVersion = null;
         logger.info('Update installed successfully', component: 'YtdlpService');
@@ -1797,4 +2159,12 @@ class YtdlpException implements Exception {
 
   @override
   String toString() => 'YtdlpException: $message';
+}
+
+/// Thrown when the user explicitly cancelled a fetch (vs a real failure).
+class YtdlpCancelledException extends YtdlpException {
+  YtdlpCancelledException(super.message);
+
+  @override
+  String toString() => 'YtdlpCancelledException: $message';
 }

@@ -42,7 +42,7 @@ class FileActionService {
   /// Opens a downloaded file using the default media application or chooser.
   ///
   /// On Android, uses FileProvider and Intent.ACTION_VIEW with MIME resolution.
-  /// On Windows, executes default shell command via cmd /c start.
+  /// On Windows, launches via explorer.exe (avoids cmd /c start injection).
   Future<bool> openFile(String filePath, {bool useChooser = false}) async {
     _lastError = null;
 
@@ -86,9 +86,22 @@ class FileActionService {
         return false;
       }
     } else if (PlatformUtils.isWindows) {
+      const blockedExtensions = {
+        '.exe', '.bat', '.cmd', '.com', '.msi', '.ps1', '.vbs', '.js', '.lnk', '.scr', '.pif', '.hta',
+      };
+      final ext = filePath.contains('.')
+          ? '.${filePath.split('.').last.toLowerCase()}'
+          : '';
+      if (blockedExtensions.contains(ext) || filePath.startsWith('-')) {
+        _lastError = 'Opening executable or script files is blocked for safety.';
+        return false;
+      }
       try {
-        final res = await Process.run('cmd', ['/c', 'start', '""', filePath]);
-        if (res.exitCode == 0) {
+        // M24: avoid `cmd /c start` (injection-prone with untrusted paths).
+        // explorer.exe opens the file with the default association.
+        // Explorer often returns exit code 1 even on a successful handoff.
+        final res = await Process.run('explorer.exe', [filePath]);
+        if (res.exitCode == 0 || res.exitCode == 1) {
           return true;
         } else {
           _lastError = 'Could not open file (exit code: ${res.exitCode}).';
@@ -168,8 +181,8 @@ class FileActionService {
       }
     } else if (PlatformUtils.isWindows) {
       try {
-        final res = await Process.run('explorer.exe', ['/select,', filePath]);
-        return res.exitCode == 0;
+        final res = await Process.run('explorer.exe', ['/select,$filePath']);
+        return res.exitCode == 0 || res.exitCode == 1;
       } catch (e, st) {
         _logger.error('Windows shareFile explorer select error: $e', component: 'FileActionService', error: e, stackTrace: st);
         _lastError = 'Error revealing file in explorer.';

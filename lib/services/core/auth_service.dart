@@ -18,10 +18,17 @@ class AuthService {
   static const String _userIdKey = 'youtube_user_id';
   static const String _userNameKey = 'youtube_user_name';
 
-  static const String _clientId =
-      'YOUR_CLIENT_ID.apps.googleusercontent.com'; // TODO: Replace with your actual Google OAuth client ID
-  static const String _redirectUri =
-      'myapp://oauth2callback'; // TODO: Configure custom scheme in AndroidManifest.xml
+  static const String _clientId = String.fromEnvironment(
+    'GOOGLE_OAUTH_CLIENT_ID',
+    defaultValue: 'YOUR_CLIENT_ID.apps.googleusercontent.com',
+  );
+  static const String _redirectUri = String.fromEnvironment(
+    'GOOGLE_OAUTH_REDIRECT_URI',
+    defaultValue: 'com.aerotube.youtube_downloader:/oauth2callback',
+  );
+
+  /// True when a real Google OAuth client ID has been injected via --dart-define.
+  static bool get isConfigured => !_clientId.contains('YOUR_CLIENT_ID');
   static const List<String> _scopes = [
     'openid',
     'email',
@@ -30,7 +37,7 @@ class AuthService {
   ];
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    aOptions: AndroidOptions(),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock_this_device,
     ),
@@ -250,16 +257,23 @@ class AuthService {
   }
 
   Future<String?> _performAuth() async {
+    if (!isConfigured) {
+      _logger.warning('Google OAuth is not configured (client ID is placeholder)', component: 'AuthService');
+      throw StateError('Google OAuth is not configured. Inject GOOGLE_OAUTH_CLIENT_ID or use Browser/Cookie login.');
+    }
+
     final verifier = _generateCodeVerifier();
     final challenge = _generateCodeChallenge(verifier);
+    // 16 bytes encodes to 22 base64url chars; substring(0, 32) threw RangeError
+    // outside the try block and crashed every Android login.
     final stateBytes = List<int>.generate(
-      16,
+      32,
       (_) => Random.secure().nextInt(256),
     );
-    final state = base64Url
-        .encode(stateBytes)
-        .replaceAll('=', '')
-        .substring(0, 32);
+    final encodedState = base64Url.encode(stateBytes).replaceAll('=', '');
+    final state = encodedState.length <= 32
+        ? encodedState
+        : encodedState.substring(0, 32);
 
     final authUrl = Uri.https('accounts.google.com', '/o/oauth2/v2/auth', {
       'client_id': _clientId,
@@ -274,9 +288,12 @@ class AuthService {
     }).toString();
 
     try {
+      final scheme = _redirectUri.contains('://')
+          ? _redirectUri.split('://')[0]
+          : _redirectUri.split(':')[0];
       final result = await FlutterWebAuth2.authenticate(
         url: authUrl,
-        callbackUrlScheme: _redirectUri.split('://')[0],
+        callbackUrlScheme: scheme,
       );
 
       final uri = Uri.parse(result);
@@ -304,7 +321,7 @@ class AuthService {
 
       if (response.statusCode != 200) {
         throw http.ClientException(
-          'Token exchange failed: ${response.statusCode} ${response.body}',
+          'Token exchange failed: HTTP ${response.statusCode}',
         );
       }
 
@@ -323,7 +340,7 @@ class AuthService {
 
       if (userResponse.statusCode != 200) {
         throw http.ClientException(
-          'User info fetch failed: ${userResponse.statusCode} ${userResponse.body}',
+          'User info fetch failed: HTTP ${userResponse.statusCode}',
         );
       }
 
@@ -379,7 +396,7 @@ class AuthService {
 
       if (response.statusCode != 200) {
         throw http.ClientException(
-          'Refresh failed: ${response.statusCode} ${response.body}',
+          'Refresh failed: HTTP ${response.statusCode}',
         );
       }
 

@@ -25,14 +25,31 @@ bool _curlExists() {
   }
 }
 
+/// Validates that [url] is an HTTP(S) URL that cannot be interpreted as a curl flag.
+void _validateCurlUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) {
+    throw ArgumentError.value(url, 'url', 'Invalid download URL');
+  }
+  final uri = Uri.tryParse(trimmed);
+  final scheme = uri?.scheme.toLowerCase();
+  if (uri == null || (scheme != 'http' && scheme != 'https') || uri.host.isEmpty) {
+    throw ArgumentError.value(url, 'url', 'Only http/https URLs are supported');
+  }
+}
+
 /// Get file size and check range support in a single HEAD request.
 /// Returns file size if ranges are supported, -1 otherwise.
 Future<int> _getFileSizeIfRangesOk(String url) async {
   try {
+    _validateCurlUrl(url);
     final r = await Process.run(_curlExe, [
       '-sI', '-L', '--fail',
+      '--proto', '=https,http',
+      '--proto-redir', '=https,http',
       '--max-time', '10',
       '--max-redirs', '10',
+      '--',
       url,
     ]).timeout(const Duration(seconds: 15));
 
@@ -66,6 +83,7 @@ Future<String> downloadInBackground({
   void Function(double progress)? onProgress,
   bool Function()? isCancelled,
 }) async {
+  _validateCurlUrl(url);
   await File(destPath).parent.create(recursive: true);
 
   if (!PlatformUtils.isWindows || !_curlExists()) {
@@ -116,12 +134,15 @@ Future<String> _multiDownload({
 
       final proc = await Process.start(_curlExe, [
         '-L', '-s', '--fail',
+        '--proto', '=https,http',
+        '--proto-redir', '=https,http',
         '--retry', '3',
         '--retry-delay', '1',
         '--connect-timeout', '30',
         '--max-time', '600',
         '-r', '$start-$end',
         '-o', chunkFile.path,
+        '--',
         url,
       ]);
 
@@ -220,16 +241,22 @@ Future<String> _singleDownload({
   if (useCurl) {
     final proc = await Process.start(_curlExe, [
       '-L', '--fail',
+      '--proto', '=https,http',
+      '--proto-redir', '=https,http',
       '--retry', '3',
       '--connect-timeout', '30',
       '--max-time', '600',
       '-o', destPath,
+      '--',
       url,
     ]);
 
     proc.stderr
         .transform(const SystemEncoding().decoder)
+        // Curl writes progress with \r; LineSplitter alone never emits a
+        // chunk, so onProgress never fired. Split on both CR and LF.
         .transform(const LineSplitter())
+        .expand((line) => line.split('\r'))
         .listen((line) {
       final t = line.trim();
       if (t.isEmpty || t.startsWith('%') || t.startsWith('D')) return;

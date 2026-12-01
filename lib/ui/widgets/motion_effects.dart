@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_motion.dart';
 import '../../models/download_item.dart';
 
-/// One-shot spring pop (scale 0.92 -> 1 with slight overshoot) for a card
+/// One-shot linear scale (0.92 to 1) for a card
 /// whose download just completed. Plays on a false->true [completed]
 /// transition and, via [playOnMount], for cards that appear already
 /// completed (history lists) when the completion is only seconds old —
@@ -44,14 +44,24 @@ class CompletionPop extends StatefulWidget {
 class _CompletionPopState extends State<CompletionPop>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  late final CurvedAnimation _curved;
+  late final Animation<double> _scale;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, value: 1.0);
+    // easeOutBack overshoots past 1 and the card clips into its neighbors.
+    _curved = CurvedAnimation(parent: _controller, curve: AppMotion.decelerate);
+    _scale = Tween<double>(begin: 0.985, end: 1.0).animate(_curved);
     if (widget.playOnMount) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _controller.forward(from: 0);
+        if (!mounted) return;
+        if (readAppMotionDuration(context, AppMotion.medium) == Duration.zero) {
+          _controller.value = 1.0;
+          return;
+        }
+        _controller.forward(from: 0);
       });
     }
   }
@@ -66,20 +76,26 @@ class _CompletionPopState extends State<CompletionPop>
 
   @override
   void dispose() {
+    _curved.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final duration = readAppMotionDuration(context, AppMotion.medium);
+    _controller.duration = duration == Duration.zero ? AppMotion.medium : duration;
+    if (duration == Duration.zero) {
+      _controller.value = 1.0;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    _controller.duration = appMotionDuration(context, AppMotion.medium);
     return ScaleTransition(
-      scale: Tween<double>(begin: 0.92, end: 1.0).animate(
-        CurvedAnimation(
-          parent: _controller,
-          curve: AppMotion.bounceSpringCurve,
-        ),
-      ),
+      scale: _scale,
+      alignment: Alignment.center,
       child: widget.child,
     );
   }

@@ -37,6 +37,11 @@ class UpdateProvider extends ChangeNotifier {
   static DateTime? _staticLastChecked;
   static const String _prefLastCheckedKey = 'last_app_update_check';
   bool _isDisposed = false;
+  DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// M22: throttle download progress notifyListeners to ~10 UI updates/sec
+  /// (same pattern as ToolUpdateProvider).
+  static const int _progressThrottleMs = 100;
 
   UpdateProvider({
     UpdateService? updateService,
@@ -70,6 +75,9 @@ class UpdateProvider extends ChangeNotifier {
   /// Check for updates. Pass [force] = true for manual checks so the
   /// cache/throttle is bypassed and GitHub is always queried.
   Future<bool> checkForUpdates({String? currentVersion, bool force = false}) async {
+    if (_status == UpdateStatus.checking || _status == UpdateStatus.downloading) {
+      return false;
+    }
     try {
       _status = UpdateStatus.checking;
       _errorMessage = null;
@@ -115,7 +123,7 @@ class UpdateProvider extends ChangeNotifier {
 
   /// Download the update
   Future<bool> downloadUpdate() async {
-    if (_updateInfo == null) return false;
+    if (_updateInfo == null || _status == UpdateStatus.downloading) return false;
 
     try {
       _status = UpdateStatus.downloading;
@@ -127,10 +135,24 @@ class UpdateProvider extends ChangeNotifier {
         _updateInfo!.downloadUrl,
         (progress) {
           _downloadProgress = progress;
-          notifyListeners();
+          final now = DateTime.now();
+          // Always notify on completion; otherwise throttle intermediate ticks.
+          if (progress >= 1.0 ||
+              now.difference(_lastProgressNotify).inMilliseconds >=
+                  _progressThrottleMs) {
+            _lastProgressNotify = now;
+            notifyListeners();
+          }
         },
         isCancelled: () => _cancelDownload,
       );
+
+      if (_cancelDownload) {
+        _status = UpdateStatus.available;
+        _downloadProgress = 0.0;
+        notifyListeners();
+        return false;
+      }
 
       _downloadedFilePath = filePath;
       _status = UpdateStatus.readyToInstall;
@@ -220,7 +242,9 @@ class UpdateProvider extends ChangeNotifier {
       }
       return granted;
     } catch (_) {
-      await _updateService.openInstallSettings();
+      try {
+        await _updateService.openInstallSettings();
+      } catch (_) {}
       return false;
     }
   }

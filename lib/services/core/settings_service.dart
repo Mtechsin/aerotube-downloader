@@ -17,6 +17,7 @@ class SettingsService {
   static const String keyDefaultSubtitleLanguage =
       AppConstants.prefDefaultSubtitleLanguage;
   static const String keyThemeMode = AppConstants.prefThemeMode;
+  static const String keyAmoledDark = AppConstants.prefAmoledDark;
   static const String keyAccentColor = AppConstants.prefAccentColor;
   static const String keyEnableAnimations = AppConstants.prefEnableAnimations;
   static const String keyEnableCookies = AppConstants.prefEnableCookies;
@@ -35,11 +36,19 @@ class SettingsService {
   static const String keyOnboardingComplete =
       AppConstants.prefOnboardingComplete;
   static const String keyYtdlpAutoUpdated = AppConstants.prefYtdlpAutoUpdated;
+  static const String keyIsSidebarExpanded =
+      AppConstants.prefIsSidebarExpanded;
 
   late SharedPreferences _prefs;
   AppSettings _settings = AppSettings();
 
   AppSettings get settings => _settings;
+
+  /// Updates the in-memory settings snapshot immediately for optimistic UI
+  /// feedback before asynchronous persistence completes.
+  void applyInMemory(AppSettings next) {
+    _settings = next;
+  }
 
   // Individual getters for direct property access
   String? get ytdlpPath => _settings.ytdlpPath;
@@ -53,6 +62,7 @@ class SettingsService {
   bool get autoMergeStreams => _settings.autoMergeStreams;
   String get defaultSubtitleLanguage => _settings.defaultSubtitleLanguage;
   ThemeMode get themeMode => _settings.themeMode;
+  bool get amoledDark => _settings.amoledDark;
   int? get accentColorValue => _settings.accentColorValue;
   bool get enableAnimations => _settings.enableAnimations;
   bool get enableCookies => _settings.enableCookies;
@@ -66,6 +76,7 @@ class SettingsService {
   bool get enableLogging => _settings.enableLogging;
   bool get onboardingComplete => _settings.onboardingComplete;
   bool get ytdlpAutoUpdated => _settings.ytdlpAutoUpdated;
+  bool get isSidebarExpanded => _settings.isSidebarExpanded;
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -90,6 +101,7 @@ class SettingsService {
       themeMode:
           ThemeMode.values[(_readInt(keyThemeMode) ?? ThemeMode.system.index)
               .clamp(0, ThemeMode.values.length - 1)],
+      amoledDark: _readBool(keyAmoledDark) ?? false,
       accentColorValue: _readInt(keyAccentColor),
       enableAnimations: _readBool(keyEnableAnimations) ?? true,
 
@@ -105,6 +117,7 @@ class SettingsService {
       enableLogging: _readBool(keyEnableLogging) ?? true,
       onboardingComplete: _readBool(keyOnboardingComplete) ?? false,
       ytdlpAutoUpdated: _readBool(keyYtdlpAutoUpdated) ?? false,
+      isSidebarExpanded: _readBool(keyIsSidebarExpanded) ?? true,
     );
   }
 
@@ -165,6 +178,7 @@ class SettingsService {
     );
 
     await _prefs.setInt(keyThemeMode, _settings.themeMode.index);
+    await _prefs.setBool(keyAmoledDark, _settings.amoledDark);
     if (_settings.accentColorValue != null) {
       await _prefs.setInt(keyAccentColor, _settings.accentColorValue!);
     } else {
@@ -200,9 +214,15 @@ class SettingsService {
     await _prefs.setBool(keyEnableLogging, _settings.enableLogging);
     await _prefs.setBool(keyOnboardingComplete, _settings.onboardingComplete);
     await _prefs.setBool(keyYtdlpAutoUpdated, _settings.ytdlpAutoUpdated);
+    await _prefs.setBool(keyIsSidebarExpanded, _settings.isSidebarExpanded);
   }
 
   // Setters that update state and persist
+  Future<void> setSidebarExpanded(bool value) async {
+    _settings = _settings.copyWith(isSidebarExpanded: value);
+    await _prefs.setBool(keyIsSidebarExpanded, value);
+  }
+
   Future<void> setYtdlpPath(String? path) async {
     _settings = _settings.copyWith(ytdlpPath: path);
     if (path == null || path.isEmpty) {
@@ -235,43 +255,93 @@ class SettingsService {
     }
   }
 
-  Future<void> setMaxConcurrentDownloads(int value) async {
-    _settings = _settings.copyWith(maxConcurrentDownloads: value);
+  Future<void> setMaxConcurrentDownloads(
+    int value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(maxConcurrentDownloads: value);
+    }
     await _prefs.setInt(keyMaxConcurrentDownloads, value);
   }
 
-  Future<void> setDefaultQuality(String value) async {
-    _settings = _settings.copyWith(defaultQuality: value);
+  Future<void> setDefaultQuality(
+    String value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(defaultQuality: value);
+    }
     await _prefs.setString(keyDefaultQuality, value);
   }
 
-  Future<void> setEmbedThumbnail(bool value) async {
-    _settings = _settings.copyWith(embedThumbnail: value);
+  Future<void> setEmbedThumbnail(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(embedThumbnail: value);
+    }
     await _prefs.setBool(keyEmbedThumbnail, value);
   }
 
-  Future<void> setEmbedMetadata(bool value) async {
-    _settings = _settings.copyWith(embedMetadata: value);
+  Future<void> setEmbedMetadata(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(embedMetadata: value);
+    }
     await _prefs.setBool(keyEmbedMetadata, value);
   }
 
-  Future<void> setAutoMergeStreams(bool value) async {
-    _settings = _settings.copyWith(autoMergeStreams: value);
+  Future<void> setAutoMergeStreams(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(autoMergeStreams: value);
+    }
     await _prefs.setBool(keyAutoMergeStreams, value);
   }
 
-  Future<void> setDefaultSubtitleLanguage(String value) async {
-    _settings = _settings.copyWith(defaultSubtitleLanguage: value);
+  Future<void> setDefaultSubtitleLanguage(
+    String value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(defaultSubtitleLanguage: value);
+    }
     await _prefs.setString(keyDefaultSubtitleLanguage, value);
   }
 
-  Future<void> setThemeMode(ThemeMode mode) async {
-    _settings = _settings.copyWith(themeMode: mode);
+  Future<void> setThemeMode(
+    ThemeMode mode, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(themeMode: mode);
+    }
     await _prefs.setInt(keyThemeMode, mode.index);
   }
 
-  Future<void> setAccentColor(int? colorValue) async {
-    _settings = _settings.copyWith(accentColorValue: colorValue);
+  Future<void> setAmoledDark(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(amoledDark: value);
+    }
+    await _prefs.setBool(keyAmoledDark, value);
+  }
+
+  Future<void> setAccentColor(
+    int? colorValue, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(accentColorValue: colorValue);
+    }
     if (colorValue == null) {
       await _prefs.remove(keyAccentColor);
     } else {
@@ -279,13 +349,23 @@ class SettingsService {
     }
   }
 
-  Future<void> setEnableAnimations(bool value) async {
-    _settings = _settings.copyWith(enableAnimations: value);
+  Future<void> setEnableAnimations(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(enableAnimations: value);
+    }
     await _prefs.setBool(keyEnableAnimations, value);
   }
 
-  Future<void> setEnableCookies(bool value) async {
-    _settings = _settings.copyWith(enableCookies: value);
+  Future<void> setEnableCookies(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(enableCookies: value);
+    }
     await _prefs.setBool(keyEnableCookies, value);
   }
 
@@ -316,28 +396,53 @@ class SettingsService {
     }
   }
 
-  Future<void> setEnableNotifications(bool value) async {
-    _settings = _settings.copyWith(enableNotifications: value);
+  Future<void> setEnableNotifications(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(enableNotifications: value);
+    }
     await _prefs.setBool(keyEnableNotifications, value);
   }
 
-  Future<void> setAutoCheckUpdates(bool value) async {
-    _settings = _settings.copyWith(autoCheckUpdates: value);
+  Future<void> setAutoCheckUpdates(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(autoCheckUpdates: value);
+    }
     await _prefs.setBool(keyAutoCheckUpdates, value);
   }
 
-  Future<void> setSponsorBlockEnabled(bool value) async {
-    _settings = _settings.copyWith(sponsorBlockEnabled: value);
+  Future<void> setSponsorBlockEnabled(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(sponsorBlockEnabled: value);
+    }
     await _prefs.setBool(keySponsorBlockEnabled, value);
   }
 
-  Future<void> setUseDownloadArchive(bool value) async {
-    _settings = _settings.copyWith(useDownloadArchive: value);
+  Future<void> setUseDownloadArchive(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(useDownloadArchive: value);
+    }
     await _prefs.setBool(keyUseDownloadArchive, value);
   }
 
-  Future<void> setEnableLogging(bool value) async {
-    _settings = _settings.copyWith(enableLogging: value);
+  Future<void> setEnableLogging(
+    bool value, {
+    bool updateInMemory = true,
+  }) async {
+    if (updateInMemory) {
+      _settings = _settings.copyWith(enableLogging: value);
+    }
     await _prefs.setBool(keyEnableLogging, value);
   }
 

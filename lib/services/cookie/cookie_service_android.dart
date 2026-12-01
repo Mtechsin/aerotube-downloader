@@ -21,12 +21,21 @@ class CookieServiceAndroid extends CookieService {
   static const String _isLoggedInKey = AppConstants.prefAuthIsLoggedIn;
   static const String _codeVerifierKey = 'youtube_oauth_code_verifier';
 
-  static const String _clientId =
-      'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com';
-  static const String _redirectUri =
-      'com.youtube.downloader:/oauth2callback';
+  // Same dart-defines, redirect, and secure-storage options as AuthService.
+  // Different placeholders or AndroidOptions made the two logins unable to
+  // read each other's tokens, and the manifest scheme never matched.
+  static const String _clientId = String.fromEnvironment(
+    'GOOGLE_OAUTH_CLIENT_ID',
+    defaultValue: 'YOUR_CLIENT_ID.apps.googleusercontent.com',
+  );
+  static const String _redirectUri = String.fromEnvironment(
+    'GOOGLE_OAUTH_REDIRECT_URI',
+    defaultValue: 'com.aerotube.youtube_downloader:/oauth2callback',
+  );
 
-  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
+    aOptions: AndroidOptions(),
+  );
   final LoggingService _logger = LoggingService();
 
   bool _isLoggedIn = false;
@@ -84,7 +93,7 @@ class CookieServiceAndroid extends CookieService {
   /// Perform YouTube login using flutter_web_auth_2
   Future<bool> login({Function(String status)? onStatus}) async {
     try {
-      if (_clientId == 'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com') {
+      if (_clientId.contains('YOUR_CLIENT_ID')) {
         _logger.error(
           'Google OAuth client ID not configured. Set a real client ID in cookie_service_android.dart',
           component: 'CookieServiceAndroid',
@@ -94,9 +103,10 @@ class CookieServiceAndroid extends CookieService {
       }
       onStatus?.call('Opening YouTube login page...');
 
-      // Generate PKCE code verifier and challenge
+      // Generate PKCE code verifier, challenge, and CSRF state
       final codeVerifier = _generateCodeVerifier();
       final codeChallenge = _generateCodeChallenge(codeVerifier);
+      final state = _generateCodeVerifier();
 
       // Persist the verifier so _exchangeCodeForTokens can retrieve it
       await _secureStorage.write(key: _codeVerifierKey, value: codeVerifier);
@@ -116,6 +126,7 @@ class CookieServiceAndroid extends CookieService {
           'prompt': 'consent',
           'code_challenge': codeChallenge,
           'code_challenge_method': 'S256',
+          'state': state,
         },
       );
 
@@ -128,8 +139,13 @@ class CookieServiceAndroid extends CookieService {
         options: const FlutterWebAuth2Options(preferEphemeral: false),
       );
 
-      // Extract authorization code from callback URL
+      // Extract authorization code and verify state from callback URL
       final uri = Uri.parse(result);
+      final returnedState = uri.queryParameters['state'];
+      if (returnedState == null || returnedState != state) {
+        await _secureStorage.delete(key: _codeVerifierKey);
+        throw CookieAndroidException('Invalid OAuth state parameter');
+      }
       final code = uri.queryParameters['code'];
 
       if (code == null) {
@@ -207,8 +223,13 @@ class CookieServiceAndroid extends CookieService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode != 200) {
+        String? errorCode;
+        try {
+          final parsed = json.decode(response.body) as Map<String, dynamic>;
+          errorCode = parsed['error']?.toString();
+        } catch (_) {}
         _logger.error(
-          'Token exchange failed: ${response.statusCode} ${response.body}',
+          'Token exchange failed: HTTP ${response.statusCode}${errorCode != null ? ' ($errorCode)' : ''}',
           component: 'CookieServiceAndroid',
         );
         return null;
@@ -319,8 +340,13 @@ class CookieServiceAndroid extends CookieService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode != 200) {
+        String? errorCode;
+        try {
+          final parsed = json.decode(response.body) as Map<String, dynamic>;
+          errorCode = parsed['error']?.toString();
+        } catch (_) {}
         _logger.error(
-          'Token refresh failed: ${response.statusCode} ${response.body}',
+          'Token refresh failed: HTTP ${response.statusCode}${errorCode != null ? ' ($errorCode)' : ''}',
           component: 'CookieServiceAndroid',
         );
         return null;
@@ -397,12 +423,51 @@ class CookieServiceAndroid extends CookieService {
   Future<String?> get webViewPath async => null;
 
   /// Clear all cookies/tokens
+  ///
+  /// Clears OAuth tokens in secure storage AND deletes on-disk cookie
+  /// artifacts that yt-dlp may still point at:
+  /// - cookies.txt (WebView-exported Netscape file at app support dir)
+  /// - youtube_auth.json (token export path returned by [cookieFilePath])
   @override
   Future<void> clearCookies() async {
     await logout();
+    await _deleteCookieArtifacts();
   }
 
-  /// Export cookies to file (for compatibility with yt-dlp if needed)
+  Future<void> _deleteCookieArtifacts() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final cookiesTxt = File(p.join(dir.path, 'cookies.txt'));
+      if (await cookiesTxt.exists()) {
+        await cookiesTxt.delete();
+        _logger.info(
+          'Deleted WebView-exported cookies.txt',
+          component: 'CookieServiceAndroid',
+        );
+      }
+      final authJson = File(p.join(dir.path, 'youtube_auth.json'));
+      if (await authJson.exists()) {
+        await authJson.delete();
+        _logger.info(
+          'Deleted youtube_auth.json cookie export',
+          component: 'CookieServiceAndroid',
+        );
+      }
+    } catch (e, stackTrace) {
+      _logger.warning(
+        'Failed to delete cookie files on disk',
+        component: 'CookieServiceAndroid',
+        error: e,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  /// Copy a Netscape cookies.txt for yt-dlp.
+  ///
+  /// An OAuth access token is not a browser cookie. Writing it as JSON makes
+  /// yt-dlp reject the file. This copies the WebView-exported cookies.txt when
+  /// one exists.
   Future<void> exportCookiesToFile(String filePath) async {
     if (!_isLoggedIn) {
       throw CookieAndroidException('Not logged in');
@@ -414,14 +479,16 @@ class CookieServiceAndroid extends CookieService {
         file.parent.createSync(recursive: true);
       }
 
-      // Export auth token as JSON
-      final cookieData = {
-        'auth_token': _cachedAuthToken,
-        'token_expiry': _tokenExpiry?.toIso8601String(),
-        'user_agent': await userAgent,
-      };
-
-      await file.writeAsString(jsonEncode(cookieData));
+      final dir = await getApplicationSupportDirectory();
+      final existing = File(p.join(dir.path, 'cookies.txt'));
+      if (await existing.exists() && p.normalize(existing.path) != p.normalize(file.path)) {
+        await existing.copy(file.path);
+      } else if (!await existing.exists()) {
+        throw CookieAndroidException(
+          'YouTube OAuth does not produce a Netscape cookies.txt. '
+          'Import a browser cookies.txt instead.',
+        );
+      }
 
       _logger.info(
         'Cookies exported to $filePath',
